@@ -8,7 +8,7 @@
   const money = n => (n == null || n === '' ? '' : (+n).toLocaleString('uk-UA', { maximumFractionDigits: 2 }));
   const SITE_BASE = new URL('..', location.href).href; // site root (admin lives in /admin/)
   const IMG = name => `${SITE_BASE}assets/img/p/${name}`;
-  const DEFAULT_REPO = { owner: 'nevnineug', repo: 'amiciitaly', branch: 'main' };
+  const DEFAULT_REPO = { owner: 'nevnineug', repo: 'amiciitaly', branch: '' };
   const PRESETS = ['без глютену', 'без лактози', 'без ГМО', 'без цукру', 'без консервантів', 'без пальмової олії', 'без барвників', 'без кофеїну', 'без алергенів'];
 
   const S = {
@@ -48,6 +48,7 @@
   async function load() {
     busy('Завантаження товарів…');
     try {
+      if (!S.cfg.branch) { S.cfg.branch = (await gh('')).default_branch; localStorage.setItem('amici.admin', JSON.stringify(S.cfg)); }
       const [p, c, b] = await Promise.all([getFile('data/products.json'), getFile('data/categories.json'), getFile('data/brands.json')]);
       S.products = JSON.parse(p); S.cats = JSON.parse(c); S.brands = JSON.parse(b); S.headSha = await headSha();
       S.byId = new Map(S.products.map(x => [x.id, x]));

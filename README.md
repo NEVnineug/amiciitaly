@@ -67,14 +67,14 @@ npm run serve
 1. GitHub → Settings → Developer settings → Personal access tokens → **Fine-grained tokens** → Generate new token.
 2. Repository access: **Only select repositories** → цей репозиторій.
 3. Permissions → Repository permissions → **Contents: Read and write**.
-4. Скопіюйте токен і вставте його на сторінці входу адмінпанелі разом із власником, назвою репозиторію та гілкою (`main`).
+4. Скопіюйте токен і вставте його на сторінці входу адмінпанелі разом із власником і назвою репозиторію. Поле «Гілка» можна залишити порожнім — тоді використовується основна гілка репозиторію (та, з якої публікується сайт).
 
 Токен зберігається лише у браузері на цьому пристрої й нікуди більше не передається, окрім GitHub. Кнопка «Вийти» видаляє його.
 
 ## Публікація на GitHub Pages
 
-1. Злийте зміни в гілку `main`.
-2. Settings → Pages → Source: **GitHub Actions**.
+1. Settings → Pages → Source: **GitHub Actions**.
+2. Сайт збирається й публікується автоматично після кожної зміни в основній гілці репозиторію (Settings → General → Default branch).
 3. Якщо сайт працюватиме на власному домені (amiciitaly.com.ua), у Settings → Secrets and variables → Actions → Variables створіть змінну `SITE_BASE` зі значенням `/`, а в Settings → Pages вкажіть домен. Без цієї змінної сайт збирається для адреси `https://<user>.github.io/<repo>/`.
 
 Workflow: `.github/workflows/deploy.yml`.
