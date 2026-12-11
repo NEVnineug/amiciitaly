@@ -70,6 +70,7 @@ copyDir(path.join(ROOT, 'src/admin'), path.join(OUT, 'admin'));
 // the admin panel opens without a key and reads the published copy of the data
 fs.mkdirSync(path.join(OUT, 'admin/data'), { recursive: true });
 for (const f of ['products.json', 'categories.json', 'brands.json']) fs.copyFileSync(path.join(ROOT, 'data', f), path.join(OUT, 'admin/data', f));
+fs.copyFileSync(path.join(ROOT, 'scripts/leads-apps-script.gs'), path.join(OUT, 'admin/apps-script.txt'));
 fs.rmSync(path.join(OUT, 'assets/img/logo-inline.svg'), { force: true });
 const urls = [];
 const emit = (p, html, { sitemap = true, prio = 0.5 } = {}) => { write(p, html); if (sitemap) urls.push([p, prio]); };
