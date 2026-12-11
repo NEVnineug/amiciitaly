@@ -911,3 +911,4 @@ ul[role=list], ol[role=list] { list-style: none; padding: 0; }
   .promo-rotator li { white-space: normal; font-size: 12px; line-height: 1.3; justify-content: center; text-align: center; }
   .promo-rotator .ic { flex: none; }
 }
+.co-note { margin: 0 0 14px; font-size: 13px; line-height: 1.5; }

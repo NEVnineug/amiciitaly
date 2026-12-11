@@ -217,7 +217,11 @@
     if (p.message) L.push('Повідомлення: ' + p.message); if (p.comment) L.push('Коментар: ' + p.comment);
     return L.join('\n');
   }
+  // service events for the CRM (Google Sheet receiver only): abandoned carts with a phone, searches with no results
+  const track = data => { if (!CFG.LEAD_ENDPOINT || !CFG.EVENTS) return; try { fetch(CFG.LEAD_ENDPOINT, { method: 'POST', keepalive: true, headers: CFG.LEAD_HEADERS || { 'Content-Type': 'application/json' }, body: JSON.stringify(data) }).catch(() => {}); } catch {} };
+  const cartId = () => { let id = store.get('cartId', ''); if (!id) { id = Date.now().toString(36) + Math.random().toString(36).slice(2, 8); store.set('cartId', id); } return id; };
   async function sendLead(payload) {
+    if (payload.items?.length) payload.cartId = cartId();
     payload.number = (payload.type === 'order' ? '№' : '#') + Date.now().toString().slice(-6);
     payload.page = location.href; payload.created = new Date().toISOString(); payload.text = leadText(payload);
     const log = store.get('leads', []); log.push(payload); store.set('leads', log.slice(-30));
@@ -260,7 +264,7 @@
         if (pid) { const { byId } = await catalog(); const p = byId.get(+pid); if (p) payload.product = { id: p.i, name: p.n, price: p.p, url: 'https://amiciitaly.com.ua' + p.u }; }
         if (type === 'quick' && modal?.dataset.cart) { payload.items = cart.items(); payload.total = cart.total(); }
         const res = await sendLead(payload); btn?.classList.remove('is-loading');
-        if (type === 'quick' && modal?.dataset.cart) cart.clear();
+        if (type === 'quick' && modal?.dataset.cart) { cart.clear(); store.set('cartId', ''); }
         form.reset(); showDone(res, form);
       });
     });
@@ -296,6 +300,9 @@
     return res.sort((a, b) => b[0] - a[0]).map(x => x[1]);
   }
   const hl = (s, q) => { let h = esc(s); norm(q).split(' ').filter(t => t.length > 1).forEach(t => { h = h.replace(new RegExp('(' + t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ')', 'ig'), '<mark>$1</mark>'); }); return h; };
+  // report a query with no results once per session, only after the visitor stops typing
+  const logMiss = q => { q = norm(q); if (q.length < 3) return; let seen = []; try { seen = JSON.parse(sessionStorage.getItem('amici.miss') || '[]'); } catch {} if (seen.some(x => x.startsWith(q) || q.startsWith(x))) return; seen.push(q); try { sessionStorage.setItem('amici.miss', JSON.stringify(seen.slice(-30))); } catch {} track({ type: 'search', q }); };
+  let missT; const missLater = q => { clearTimeout(missT); missT = setTimeout(() => { if ($('#q')?.value.trim() === q) logMiss(q); }, 2500); };
   const sform = $('[data-search]');
   if (sform) {
     const input = $('#q', sform), pop = $('#search-pop', sform); let active = -1, timer;
@@ -306,7 +313,7 @@
       const { list } = await catalog(); const r = searchList(list, q); active = -1;
       pop.innerHTML = r.length ? r.slice(0, 7).map(p => `<a role="option" href="${u(p.u)}"><img src="${p.t}" alt="" width="48" height="48" loading="lazy"><span class="sp-name">${hl(p.n, q)}${p.s ? '' : ' <span class="sp-oos">· немає в наявності</span>'}</span><span class="sp-price">${money(p.p)}</span></a>`).join('') + `<a class="sp-all" href="${u('poshuk/')}?q=${encodeURIComponent(q)}">Усі результати (${r.length}) →</a>`
         : `<div class="sp-empty">Нічого не знайдено за запитом «${esc(q)}». <button class="link" type="button" data-modal="callback">Допоможемо знайти</button></div>`;
-      pop.hidden = false;
+      pop.hidden = false; if (!r.length) missLater(q);
     }
     input.addEventListener('keydown', e => {
       const items = $$('a', pop); if (pop.hidden || !items.length) return;
@@ -324,7 +331,7 @@
     const { list } = await catalog(); const r = searchList(list, q); let shown = 0;
     const grid = $('[data-search-grid]'); const more = () => { grid.insertAdjacentHTML('beforeend', r.slice(shown, shown + 24).map(card).join('')); shown += 24; $('[data-search-more-wrap]').hidden = shown >= r.length; };
     $('[data-search-count]').innerHTML = `Знайдено <b>${r.length}</b> ${plural(r.length, 'товар', 'товари', 'товарів')}`;
-    $('[data-search-empty]').hidden = r.length > 0; more(); $('[data-search-more]').addEventListener('click', more);
+    if (!r.length) logMiss(q); $('[data-search-empty]').hidden = r.length > 0; more(); $('[data-search-more]').addEventListener('click', more);
   })();
 
   /* ---------------- rails ---------------- */
@@ -459,6 +466,9 @@
       renderCheckout();
     };
     co.addEventListener('change', e => { if (e.target.name === 'delivery' || e.target.name === 'payment') syncDelivery(); });
+    let cartSig = '';
+    co.addEventListener('focusout', () => { const ph = co.elements.phone.value; if (!phoneOk(ph) || !cart.items().length) return; const sig = ph + '|' + co.elements.name.value.trim() + '|' + cart.total() + '|' + cart.count(); if (sig === cartSig) return; cartSig = sig;
+      track({ type: 'cart', cartId: cartId(), phone: ph, name: co.elements.name.value.trim(), items: cart.items().map(i => ({ id: i.id, name: i.name, price: i.price, qty: i.qty })), total: cart.total(), page: location.href }); });
     syncDelivery();
     co.addEventListener('submit', async e => {
       e.preventDefault();
@@ -469,7 +479,7 @@
       const dl = $('input[name=delivery]:checked', co).closest('.radio-card'); const pl = $('input[name=payment]:checked', co).closest('.radio-card');
       const payload = { type: 'order', name: fd.name, phone: fd.phone, email: fd.email, delivery: $('.rc-title', dl).textContent, city: fd.city, branch: fd.branch, address: fd.address, zip: fd.zip, payment: $('.rc-title', pl).textContent, comment: fd.comment, nocall: !!fd.nocall, items: cart.items(), total: cart.total() };
       const res = await sendLead(payload); btn.classList.remove('is-loading');
-      store.set('lastOrder', payload); cart.clear(); showDone(res, co);
+      store.set('lastOrder', payload); store.set('cartId', ''); cart.clear(); showDone(res, co);
     });
   }
 

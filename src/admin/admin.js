@@ -63,7 +63,7 @@
       if (src === 'site') [p, c, b] = await Promise.all([siteJSON('products.json'), siteJSON('categories.json'), siteJSON('brands.json')]);
       S.products = JSON.parse(p); S.cats = JSON.parse(c); S.brands = JSON.parse(b);
       S.byId = new Map(S.products.map(x => [x.id, x]));
-      buildCatIndex(); fillFilters(); render(); renderCats(); if (!$('[data-panel="analytics"]').hidden) renderAnalytics();
+      buildCatIndex(); fillFilters(); render(); renderCats(); document.dispatchEvent(new CustomEvent('admin:catalog'));
       $('[data-sync]').textContent = src === 'github' ? `${S.products.length} товарів · актуальна версія` : `${S.products.length} товарів`;
       $('[data-count-products]').textContent = S.products.length;
     } catch (e) { toast('Не вдалося завантажити товари: ' + e.message, true); }
@@ -244,8 +244,9 @@
       for (const [path, f] of S.pending.files) if ([...usedNow].some(nm => path.includes(`/${nm}-`))) files.set(path, { content: f.content });
       files.set('data/products.json', { content: b64(JSON.stringify(list)) });
       if (S.pending.extra.has('brands')) files.set('data/brands.json', { content: b64(JSON.stringify(S.brands, null, 1)) });
-      if (S.pending.extra.has('endpoint')) { const cfgJs = await getFile('src/static/js/config.js'); const ep = S.pending.extra.get('endpoint').replace(/'/g, ''); let js = cfgJs.replace(/LEAD_ENDPOINT:\s*'[^']*'/, `LEAD_ENDPOINT: '${ep}'`);
+      if (S.pending.extra.has('endpoint') || S.pending.extra.has('events')) { if (!S.pending.extra.has('endpoint')) S.pending.extra.set('endpoint', ((await getFile('src/static/js/config.js')).match(/LEAD_ENDPOINT:\s*'([^']*)'/) || [])[1] || ''); const cfgJs = await getFile('src/static/js/config.js'); const ep = S.pending.extra.get('endpoint').replace(/'/g, ''); let js = cfgJs.replace(/LEAD_ENDPOINT:\s*'[^']*'/, `LEAD_ENDPOINT: '${ep}'`);
         // Google Apps Script does not answer CORS preflight: send leads as text/plain there
+        if (S.pending.extra.has('events')) js = js.replace(/EVENTS:\s*(true|false)/, `EVENTS: ${S.pending.extra.get('events') ? 'true' : 'false'}`);
         js = js.replace(/LEAD_HEADERS:\s*\{[^}]*\}/, `LEAD_HEADERS: { 'Content-Type': '${/script\.google(usercontent)?\.com/.test(ep) ? 'text/plain;charset=utf-8' : 'application/json'}' }`);
         files.set('src/static/js/config.js', { content: b64(js) }); }
       const parts = []; if (S.pending.upsert.size) parts.push(`оновлено ${S.pending.upsert.size}`); if (S.pending.del.size) parts.push(`видалено ${S.pending.del.size}`);
@@ -293,7 +294,7 @@
   $('[data-connect]').addEventListener('click', e => { if (e.target === e.currentTarget) closeConnect(false); });
   $('[data-connect-open]').addEventListener('click', () => { $('[data-connect-submit]').textContent = 'Підключити'; needConnect().then(() => { toast('GitHub підключено'); load(); }).catch(() => {}); });
   $('[data-logout]').addEventListener('click', () => { if (!confirm('Відключити GitHub на цьому пристрої? Для наступної публікації знадобиться ключ.')) return; localStorage.removeItem('amici.admin'); S.cfg = null; updateConn(); toast('GitHub відключено'); });
-  $$('[data-tab]').forEach(b => b.addEventListener('click', () => { $$('[data-tab]').forEach(x => x.classList.toggle('is-active', x === b)); $$('[data-panel]').forEach(p => p.hidden = p.dataset.panel !== b.dataset.tab); $('[data-title]').textContent = b.textContent.replace(/\d+/g, '').trim(); if (b.dataset.tab === 'leads') loadEndpoint(); if (b.dataset.tab === 'analytics') openAnalytics(); }));
+  $$('[data-tab]').forEach(b => b.addEventListener('click', () => { $$('[data-tab]').forEach(x => x.classList.toggle('is-active', x === b)); $$('[data-panel]').forEach(p => p.hidden = p.dataset.panel !== b.dataset.tab); $('[data-title]').textContent = b.textContent.replace(/\d+/g, '').trim(); document.dispatchEvent(new CustomEvent('admin:tab', { detail: b.dataset.tab })); }));
   ['[data-q]', '[data-f-cat]', '[data-f-stock]', '[data-f-flag]'].forEach(s => $(s).addEventListener('input', () => { S.page = 1; render(); }));
   $('[data-new]').addEventListener('click', () => openEditor(null));
   document.addEventListener('click', e => {
@@ -344,201 +345,15 @@
   $('[data-export-csv]').addEventListener('click', exportCSV);
   $('[data-import-csv]').addEventListener('change', e => e.target.files[0] && importCSV(e.target.files[0]));
   $('[data-export-json]').addEventListener('click', () => download('products.json', JSON.stringify(merged(), null, 1), 'application/json'));
-  // leads endpoint
-  async function loadEndpoint() { try { const js = connected() ? await getFile('src/static/js/config.js') : await (await fetch('../assets/js/config.js', { cache: 'no-store' })).text(); $('[data-endpoint]').value = (js.match(/LEAD_ENDPOINT:\s*'([^']*)'/) || [])[1] || ''; } catch {} }
-  $('[data-save-endpoint]').addEventListener('click', () => { const v = $('[data-endpoint]').value.trim(); if (v && !/^https:\/\//.test(v)) return toast('Адреса має починатися з https://', true); S.pending.extra.set('endpoint', v); updatePending(); toast('Збережено. Натисніть «Опублікувати».'); });
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('[data-connect]').hidden) return closeConnect(false); if (e.key === 'Escape' && !$('[data-editor]').hidden) closeEditor(); if ((e.ctrlKey || e.metaKey) && e.key === 's' && !$('[data-editor]').hidden) { e.preventDefault(); $('[data-form]').requestSubmit(); } });
 
 
-  /* ---------------- analytics ---------------- */
-  // Sales numbers come only from real leads: the Google Sheet receiver (scripts/leads-apps-script.gs) or an imported file.
-  const AN = { cfg: JSON.parse(localStorage.getItem('amici.analytics') || 'null'), leads: null, src: '', days: 30, loading: false };
-  const LT = { order: 'Замовлення з кошика', quick: 'Купити в 1 клік', callback: 'Зворотний дзвінок', gift: 'Підбір подарунка', notify: 'Повідомити про наявність', review: 'Відгук' };
-  const uah = n => money(Math.round(n)) + ' ₴';
-  const plural = (n, a, b, c) => { const m = n % 10, h = n % 100; return m === 1 && h !== 11 ? a : m >= 2 && m <= 4 && (h < 12 || h > 14) ? b : c; };
-  const dayKey = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-  const fmtDate = d => d.toLocaleDateString('uk-UA', { day: 'numeric', month: 'short' });
-  const digits = s => String(s || '').replace(/\D/g, '').slice(-9);
-
-  function normLead(l) {
-    if (!l || typeof l !== 'object' || !l.type) return null;
-    const d = new Date(l.created || l['Дата'] || NaN);
-    let items = Array.isArray(l.items) ? l.items.filter(i => i && i.name).map(i => ({ id: +i.id || null, name: String(i.name), price: +i.price || 0, qty: Math.max(1, +i.qty || 1) })) : [];
-    if (!items.length && l.type === 'quick' && l.product) items = [{ id: +l.product.id || null, name: l.product.name, price: +l.product.price || 0, qty: 1 }];
-    const isOrder = (l.type === 'order' || l.type === 'quick') && items.length > 0;
-    const total = isOrder ? (+l.total || items.reduce((s, i) => s + i.price * i.qty, 0)) : 0;
-    return { ...l, date: isNaN(d) ? null : d, items, isOrder, total };
-  }
-  function setLeads(list, src) {
-    const seen = new Set(); AN.leads = list.map(normLead).filter(l => { if (!l) return false; const k = (l.number || '') + '|' + (l.created || '') + '|' + digits(l.phone); if (seen.has(k)) return false; seen.add(k); return true; });
-    AN.src = src; renderAnalytics();
-  }
-  async function fetchLeads() {
-    if (!AN.cfg) return; AN.loading = true; renderSource();
-    try {
-      const u = new URL(AN.cfg.url); u.searchParams.set('key', AN.cfg.key); u.searchParams.set('t', Date.now());
-      const r = await fetch(u, { cache: 'no-store' }); if (!r.ok) throw new Error('HTTP ' + r.status);
-      const j = await r.json(); if (j.error) throw new Error(j.error === 'forbidden' ? 'неправильний ключ' : j.error);
-      setLeads(j.leads || [], 'sheet');
-    } catch (e) { toast('Не вдалося отримати заявки: ' + e.message, true); }
-    AN.loading = false; renderSource();
-  }
-  async function importLeads(file) {
-    try {
-      const t = (await file.text()).replace(/^﻿/, ''); let list;
-      if (/^\s*[\[{]/.test(t)) { const j = JSON.parse(t); list = Array.isArray(j) ? j : (j.leads || []); }
-      else { const rows = parseCSV(t); const h = rows.shift().map(x => x.trim().toLowerCase()); const ix = h.findIndex(x => x === 'json' || x === 'payload'); if (ix < 0) throw new Error('у файлі немає колонки JSON'); list = rows.map(r => { try { return JSON.parse(r[ix]); } catch { return null; } }); }
-      setLeads(list, 'file:' + file.name); toast(`Завантажено заявок: ${AN.leads.length}`);
-    } catch (e) { toast('Не вдалося прочитати файл: ' + e.message, true); }
-  }
-  function openAnalytics() { renderAnalytics(); if (AN.cfg && !AN.leads && !AN.loading) fetchLeads(); }
-  function renderSource() {
-    const st = $('[data-an-status]'), sub = $('[data-an-status-sub]');
-    $('[data-an-refresh]').hidden = !AN.cfg; $('[data-an-forget]').hidden = !AN.cfg;
-    if (AN.loading) { st.textContent = 'Завантаження заявок…'; sub.textContent = ''; return; }
-    if (AN.leads && AN.src.startsWith('file:')) { st.textContent = `Дані з файлу «${AN.src.slice(5)}»`; sub.textContent = `${AN.leads.length} ${plural(AN.leads.length, 'заявка', 'заявки', 'заявок')} · лише для перегляду, ніде не зберігаються`; return; }
-    if (AN.cfg) { st.textContent = 'Google Таблиця заявок підключена'; sub.textContent = AN.leads ? `${AN.leads.length} ${plural(AN.leads.length, 'заявка', 'заявки', 'заявок')} у таблиці` : 'Дані ще не завантажено'; return; }
-    st.textContent = 'Замовлення ще не підключені'; sub.textContent = 'Каталог нижче рахується одразу; для статистики продажів підключіть Google Таблицю заявок або імпортуйте файл.';
-  }
-
-  function hbars(rows, opts = {}) {
-    // rows: [{label, value, note, href}] — single-hue horizontal bars, value label in text ink
-    if (!rows.length) return `<p class="muted small an-none">${opts.empty || 'Немає даних за цей період'}</p>`;
-    const max = opts.max || Math.max(...rows.map(r => r.value)) || 1;
-    return `<ul class="hb">${rows.map(r => `<li><div class="hb-top"><span class="hb-l">${r.label}</span><b>${r.valueText ?? r.value}</b></div><div class="hb-track"><i style="width:${Math.max(2, r.value / max * 100).toFixed(1)}%"></i></div>${r.note ? `<div class="small muted">${r.note}</div>` : ''}</li>`).join('')}</ul>`;
-  }
-  function delta(cur, prev) {
-    if (!AN.days || prev == null) return '';
-    if (!prev) return cur ? '<span class="dl">нове порівняно з попереднім періодом</span>' : '';
-    const d = (cur - prev) / prev * 100; if (Math.abs(d) < .5) return '<span class="dl">без змін до попереднього періоду</span>';
-    return `<span class="dl ${d > 0 ? 'up' : 'down'}">${d > 0 ? '▲' : '▼'} ${Math.abs(d).toFixed(0)}% до попередніх ${AN.days} дн.</span>`;
-  }
-  function chartSVG(buckets) {
-    const W = 900, H = 220, P = { l: 36, r: 8, t: 12, b: 26 }; const n = buckets.length; const iw = W - P.l - P.r, ih = H - P.t - P.b;
-    const max = Math.max(1, ...buckets.map(b => b.count)); const step = Math.max(1, Math.ceil(max / 4)); const top = step * Math.ceil(max / step);
-    const bw = iw / n; const gap = Math.min(6, Math.max(2, bw * .25)); const y = v => P.t + ih - v / top * ih;
-    let g = ''; for (let v = 0; v <= top; v += step) g += `<line x1="${P.l}" x2="${W - P.r}" y1="${y(v)}" y2="${y(v)}" class="${v ? 'gl' : 'base'}"/><text x="${P.l - 8}" y="${y(v) + 4}" text-anchor="end">${v}</text>`;
-    const every = Math.ceil(n / 8);
-    const bars = buckets.map((b, i) => { const x = P.l + i * bw + gap / 2, w = Math.max(1, bw - gap), h = b.count / top * ih, r = Math.min(4, w / 2, h);
-      const path = h > 0 ? `<path class="bar" d="M${x},${P.t + ih} V${P.t + ih - h + r} q0,-${r} ${r},-${r} H${x + w - r} q${r},0 ${r},${r} V${P.t + ih} Z"/>` : '';
-      const lab = (i % every === 0 || i === n - 1) && (i === n - 1 || n - 1 - i >= every / 2 || i % every === 0) ? `<text x="${x + w / 2}" y="${H - 8}" text-anchor="middle">${b.short}</text>` : '';
-      return `${path}${lab}<rect class="hit" x="${P.l + i * bw}" y="${P.t}" width="${bw}" height="${ih}" data-tip="${esc(`<b>${b.label}</b><br>${b.count} ${plural(b.count, 'замовлення', 'замовлення', 'замовлень')} · ${uah(b.sum)}`)}"/>`; }).join('');
-    return `<svg class="an-chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Кількість замовлень за період">${g}${bars}</svg>`;
-  }
-  function bucketize(orders, from, to) {
-    const span = (to - from) / 864e5; const unit = span <= 92 ? 'day' : span <= 730 ? 'week' : 'month'; const out = []; const idx = new Map();
-    const start = new Date(from); start.setHours(0, 0, 0, 0); if (unit === 'week') start.setDate(start.getDate() - ((start.getDay() + 6) % 7)); if (unit === 'month') start.setDate(1);
-    for (let d = new Date(start); d <= to;) { const k = dayKey(d); const e = new Date(d);
-      if (unit === 'day') e.setDate(e.getDate() + 1); else if (unit === 'week') e.setDate(e.getDate() + 7); else e.setMonth(e.getMonth() + 1);
-      const last = new Date(e - 1);
-      out.push({ k, count: 0, sum: 0, short: unit === 'month' ? d.toLocaleDateString('uk-UA', { month: 'short' }) : fmtDate(d), label: unit === 'day' ? d.toLocaleDateString('uk-UA', { weekday: 'short', day: 'numeric', month: 'long' }) : unit === 'week' ? `${fmtDate(d)} – ${fmtDate(last)}` : d.toLocaleDateString('uk-UA', { month: 'long', year: 'numeric' }), s: +d, e: +e });
-      d = e; }
-    orders.forEach(o => { const b = out.find(b => o.date >= b.s && o.date < b.e); if (b) { b.count++; b.sum += o.total; } });
-    return { out, unit };
-  }
-
-  function renderAnalytics() {
-    renderSource(); renderCatalogStats();
-    const box = $('[data-an-sales]'); $('.an-period').hidden = !AN.leads; $$('[data-an-days]').forEach(b => b.classList.toggle('is-on', +b.dataset.anDays === AN.days));
-    if (!AN.leads) { box.innerHTML = `<div class="an-empty"><h3>Тут буде статистика замовлень</h3><p class="muted">Що найчастіше замовляють, сума й середній чек, динаміка по днях, популярні категорії, які відсутні товари чекають клієнти, способи доставки й оплати, останні заявки. Дані беруться лише з реальних заявок сайту — підключіть Google Таблицю заявок (кнопка «Налаштувати» вище) або імпортуйте файл.</p></div>`; return; }
-    const now = new Date(); const all = AN.leads;
-    const dated = all.filter(l => l.date); const from = AN.days ? new Date(now - AN.days * 864e5) : (dated.length ? new Date(Math.min(...dated.map(l => +l.date))) : now);
-    const inP = l => AN.days ? (l.date && l.date >= from && l.date <= now) : true;
-    const inPrev = l => AN.days && l.date && l.date >= new Date(from - AN.days * 864e5) && l.date < from;
-    const L = all.filter(inP), prevL = AN.days ? all.filter(inPrev) : null;
-    const orders = L.filter(l => l.isOrder), prevO = prevL?.filter(l => l.isOrder);
-    const sum = orders.reduce((s, o) => s + o.total, 0), prevSum = prevO?.reduce((s, o) => s + o.total, 0);
-    const units = orders.reduce((s, o) => s + o.items.reduce((a, i) => a + i.qty, 0), 0);
-    const avg = orders.length ? sum / orders.length : 0, prevAvg = prevO?.length ? prevSum / prevO.length : (prevO ? 0 : null);
-    // customers by phone across all time: repeat = more than one order ever
-    const byPhone = new Map(); all.filter(l => l.isOrder && digits(l.phone)).forEach(o => byPhone.set(digits(o.phone), (byPhone.get(digits(o.phone)) || 0) + 1));
-    const custP = new Set(orders.map(o => digits(o.phone)).filter(Boolean)); const repeatP = [...custP].filter(p => byPhone.get(p) > 1).length;
-
-    const kpi = (label, value, sub) => `<div class="kpi"><span>${label}</span><b>${value}</b>${sub || ''}</div>`;
-    let h = `<div class="kpis">
-      ${kpi('Замовлень', orders.length, delta(orders.length, prevO?.length))}
-      ${kpi('Сума замовлень', uah(sum), delta(sum, prevSum))}
-      ${kpi('Середній чек', orders.length ? uah(avg) : '—', orders.length ? delta(avg, prevAvg) : '')}
-      ${kpi('Одиниць у замовленнях', units, `<span class="dl">${custP.size} ${plural(custP.size, 'клієнт', 'клієнти', 'клієнтів')}, з них повторних: ${repeatP}</span>`)}
-      ${kpi('Усі заявки', L.length, delta(L.length, prevL?.length))}
-    </div>`;
-    const { out: bk, unit } = bucketize(orders, from, now);
-    h += `<div class="an-card"><div class="an-card-h"><h3>Замовлення ${unit === 'day' ? 'по днях' : unit === 'week' ? 'по тижнях' : 'по місяцях'}</h3><span class="small muted">наведіть на стовпчик, щоб побачити суму</span></div>${orders.length ? chartSVG(bk) : '<p class="muted small an-none">За цей період замовлень немає</p>'}</div>`;
-
-    // products
-    const agg = new Map();
-    orders.forEach(o => o.items.forEach(i => { const p = i.id && cur(i.id); const k = p ? 'id' + p.id : 'n' + i.name.toLowerCase(); const a = agg.get(k) || { p, name: p?.name || i.name, qty: 0, sum: 0, orders: 0 }; a.qty += i.qty; a.sum += i.price * i.qty; a.orders++; agg.set(k, a); }));
-    const top = [...agg.values()].sort((a, b) => b.qty - a.qty || b.sum - a.sum).slice(0, 15);
-    const pRow = (a, i) => `<tr><td class="c-rank">${i + 1}</td><td>${a.p && thumbOf(a.p) ? `<img src="${thumbOf(a.p)}" alt="" loading="lazy">` : '<div class="ph0"></div>'}</td>
-      <td><div class="t-name"${a.p ? ` data-edit="${a.p.id}"` : ''}>${esc(a.name)}</div><div class="t-sub">${a.p ? esc(leafName(a.p)) : 'товару вже немає в каталозі'}</div></td>
-      <td class="c-num">${a.qty}</td><td class="c-num">${a.orders}</td><td class="c-num">${uah(a.sum)}</td>
-      <td>${a.p ? (a.p.stock ? '<span class="tag ok">в наявності</span>' : '<span class="tag warn">⚠ немає в наявності</span>') : ''}</td></tr>`;
-    h += `<div class="an-card"><div class="an-card-h"><h3>Найчастіше замовляють</h3><span class="small muted">за кількістю одиниць</span></div>${top.length ? `<div class="table-wrap flat"><table class="tbl an-tbl"><thead><tr><th>#</th><th></th><th>Товар</th><th class="c-num">Одиниць</th><th class="c-num">Замовлень</th><th class="c-num">Сума</th><th>Зараз</th></tr></thead><tbody>${top.map(pRow).join('')}</tbody></table></div>` : '<p class="muted small an-none">За цей період замовлень немає</p>'}</div>`;
-
-    // categories, notify demand, lead types, delivery, payment
-    const cat = new Map(); orders.forEach(o => o.items.forEach(i => { const p = i.id && cur(i.id); const c = p ? ((p.crumbs || [])[1] || (p.crumbs || [])[0]) : null; const k = c?.name || 'Інше'; cat.set(k, (cat.get(k) || 0) + i.price * i.qty); }));
-    const catRows = [...cat].sort((a, b) => b[1] - a[1]).slice(0, 10).map(([label, v]) => ({ label: esc(label), value: v, valueText: uah(v) }));
-    const nt = new Map(); L.filter(l => l.type === 'notify' && l.product).forEach(l => { const p = cur(+l.product.id); const k = p ? p.id : l.product.name; const a = nt.get(k) || { p, name: p?.name || l.product.name, n: 0 }; a.n++; nt.set(k, a); });
-    const ntRows = [...nt.values()].sort((a, b) => b.n - a.n).slice(0, 10).map(a => ({ label: a.p ? `<a href="#" data-edit="${a.p.id}">${esc(a.name)}</a>` : esc(a.name), value: a.n, valueText: `${a.n} ${plural(a.n, 'запит', 'запити', 'запитів')}`, note: a.p?.stock ? '✓ уже в наявності — повідомте клієнтів' : a.p ? 'досі немає в наявності' : '' }));
-    const types = new Map(); L.forEach(l => types.set(l.type, (types.get(l.type) || 0) + 1));
-    const revs = L.filter(l => l.type === 'review' && +l.rating); const avgR = revs.length ? (revs.reduce((s, l) => s + +l.rating, 0) / revs.length).toFixed(1) : null;
-    const typeRows = [...types].sort((a, b) => b[1] - a[1]).map(([t, v]) => ({ label: esc(LT[t] || t), value: v, note: t === 'review' && avgR ? `середня оцінка ${avgR} з 5` : '' }));
-    const share = key => { const m = new Map(); orders.filter(o => o[key]).forEach(o => m.set(o[key], (m.get(o[key]) || 0) + 1)); const tot = [...m.values()].reduce((a, b) => a + b, 0); return [...m].sort((a, b) => b[1] - a[1]).map(([k, v]) => ({ label: esc(k), value: v, valueText: `${v} · ${Math.round(v / tot * 100)}%` })); };
-    h += `<div class="an-grid">
-      <div class="an-card"><h3>Категорії за сумою замовлень</h3>${hbars(catRows)}</div>
-      <div class="an-card"><h3>Чекають на товар</h3><p class="small muted an-lead">Запити «Повідомити про наявність» — попит на відсутні товари.</p>${hbars(ntRows, { empty: 'Запитів за цей період немає' })}</div>
-      <div class="an-card"><h3>Заявки за типом</h3>${hbars(typeRows)}</div>
-      <div class="an-card"><h3>Доставка</h3>${hbars(share('delivery'), { empty: 'Немає замовлень з кошика за цей період' })}<h3 class="mt">Оплата</h3>${hbars(share('payment'), { empty: 'Немає замовлень з кошика за цей період' })}</div>
-    </div>`;
-
-    // recent
-    const recent = [...L].sort((a, b) => (b.date || 0) - (a.date || 0)).slice(0, 25);
-    h += `<div class="an-card"><div class="an-card-h"><h3>Останні заявки</h3><span class="small muted">натисніть на рядок, щоб побачити повний текст</span></div>${recent.length ? `<div class="an-recent">${recent.map(l => `<details><summary><span class="r-d">${l.date ? l.date.toLocaleString('uk-UA', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—'}</span><span class="r-t">${esc(LT[l.type] || l.type)} ${esc(l.number || '')}</span><span class="r-n">${esc(l.name || '')}</span><a class="r-p" href="tel:${esc(String(l.phone || '').replace(/[^\d+]/g, ''))}">${esc(l.phone || '')}</a><b class="r-s">${l.isOrder ? uah(l.total) : ''}</b></summary><pre>${esc(l.text || JSON.stringify(l, null, 2))}</pre></details>`).join('')}</div>` : '<p class="muted small an-none">За цей період заявок немає</p>'}</div>`;
-    box.innerHTML = h;
-  }
-
-  function renderCatalogStats() {
-    const list = merged(); if (!list.length) return;
-    const inS = list.filter(p => p.stock).length, noImg = list.filter(p => !(p.img || []).length).length, sale = list.filter(p => p.old > p.price).length, hits = list.filter(p => p.hit).length;
-    const hitOos = list.filter(p => p.hit && !p.stock);
-    const tile = (label, v, sub, act) => `<div class="kpi"${act ? ` data-an-goto='${act}' role="button" tabindex="0" title="Показати ці товари"` : ''}><span>${label}</span><b>${v}</b>${sub ? `<span class="dl">${sub}</span>` : ''}</div>`;
-    const depts = (S.cats?.tree || []).filter(d => d.path !== '/aktsii/' && d.path !== '/podarunkovi-sertyfikaty/').map(d => { const ps = list.filter(p => catsOf(p).has(d.path)); const s = ps.filter(p => p.stock).length; const pct = ps.length ? Math.round(s / ps.length * 100) : 0; return { label: `<a href="#" data-goto-cat="${d.path}">${esc(d.name)}</a>`, value: pct, valueText: `${pct}%`, note: `${s} з ${ps.length} товарів у наявності` }; });
-    const price = list.filter(p => p.stock && p.price > 0).map(p => p.price).sort((a, b) => a - b); const med = price.length ? price[Math.floor(price.length / 2)] : 0;
-    $('[data-an-catalog]').innerHTML = `<div class="kpis">
-      ${tile('Товарів на сайті', list.length)}
-      ${tile('В наявності', inS, `${Math.round(inS / list.length * 100)}% каталогу`, '{"stock":"1"}')}
-      ${tile('Немає в наявності', list.length - inS, '', '{"stock":"0"}')}
-      ${tile('Без фото', noImg, noImg ? 'варто додати фото' : '', '{"flag":"noimg"}')}
-      ${tile('Зі знижкою', sale, 'показуються в «Акціях»', '{"flag":"sale"}')}
-    </div>
-    <div class="an-grid">
-      <div class="an-card"><h3>Наявність за розділами</h3>${hbars(depts, { max: 100 })}</div>
-      <div class="an-card"><h3>Хіти, яких немає в наявності</h3><p class="small muted an-lead">Позначені «Хіт», але зараз недоступні для замовлення${hits ? ` (усього хітів: ${hits})` : ''}.</p>${hitOos.length ? `<ul class="an-list">${hitOos.slice(0, 12).map(p => `<li><a href="#" data-edit="${p.id}">${esc(p.name)}</a><span class="muted small">${money(p.price)} ₴</span></li>`).join('')}</ul>` : (hits ? '<p class="muted small an-none">Усі хіти в наявності ✓</p>' : '<p class="muted small an-none">Товарів з позначкою «Хіт» поки немає.</p>')}<p class="small muted mt">Медіанна ціна товару в наявності: <b>${money(med)} ₴</b></p></div>
-    </div>`;
-  }
-
-  // analytics events
-  $$('[data-an-days]').forEach(b => b.addEventListener('click', () => { AN.days = +b.dataset.anDays; renderAnalytics(); }));
-  $('[data-an-setup-toggle]').addEventListener('click', () => { const s = $('[data-an-setup]'); s.hidden = !s.hidden; if (!s.hidden) { const f = $('[data-an-form]'); f.url.value = AN.cfg?.url || ''; f.key.value = AN.cfg?.key || ''; f.url.focus(); } });
-  $('[data-an-refresh]').addEventListener('click', fetchLeads);
-  $('[data-an-file]').addEventListener('change', e => { e.target.files[0] && importLeads(e.target.files[0]); e.target.value = ''; });
-  $('[data-an-copy]').addEventListener('click', async e => { try { const t = await (await fetch('apps-script.txt', { cache: 'no-store' })).text(); await navigator.clipboard.writeText(t); e.target.textContent = 'Скопійовано ✓'; } catch { toast('Не вдалося скопіювати — відкрийте файл scripts/leads-apps-script.gs у репозиторії', true); } });
-  $('[data-an-form]').addEventListener('submit', async e => {
-    e.preventDefault(); const f = e.target; const url = f.url.value.trim(), key = f.key.value.trim(); const er = $('[data-an-err]'); er.hidden = true;
-    if (!/^https:\/\//.test(url)) { er.hidden = false; er.textContent = 'Адреса має починатися з https://'; return; }
-    const prev = AN.cfg; AN.cfg = { url, key }; AN.leads = null; await fetchLeads();
-    if (!AN.leads) { AN.cfg = prev; er.hidden = false; er.textContent = 'Не вдалося отримати дані. Перевірте URL (має закінчуватися на /exec), ключ і що вебзастосунок розгорнуто з доступом «усі».'; renderSource(); return; }
-    localStorage.setItem('amici.analytics', JSON.stringify(AN.cfg)); $('[data-an-setup]').hidden = true;
-    if (f.site.checked) { S.pending.extra.set('endpoint', url); updatePending(); toast('Таблицю підключено. Натисніть «Опублікувати», щоб сайт надсилав заявки в неї.'); } else toast('Таблицю підключено');
-  });
-  $('[data-an-forget]').addEventListener('click', () => { if (!confirm('Відключити таблицю заявок на цьому пристрої?')) return; localStorage.removeItem('amici.analytics'); AN.cfg = null; AN.leads = null; AN.src = ''; $('[data-an-setup]').hidden = true; renderAnalytics(); });
-  const anGoto = el => { const o = JSON.parse(el.dataset.anGoto); $('[data-tab="products"]').click(); $('[data-q]').value = ''; $('[data-f-cat]').value = ''; $('[data-f-stock]').value = o.stock ?? ''; $('[data-f-flag]').value = o.flag ?? ''; S.page = 1; render(); };
-  $('[data-panel="analytics"]').addEventListener('click', e => { const g = e.target.closest('[data-an-goto]'); if (g) anGoto(g); if (e.target.closest('a[href="#"]')) e.preventDefault(); });
-  $('[data-panel="analytics"]').addEventListener('keydown', e => { const g = e.target.closest('[data-an-goto]'); if (g && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); anGoto(g); } });
-  // chart tooltip
-  const tip = $('[data-an-tip]');
-  $('[data-an-sales]').addEventListener('mousemove', e => { const r = e.target.closest('rect.hit'); $$('.an-chart rect.hit.on').forEach(x => x !== r && x.classList.remove('on')); if (!r) { tip.hidden = true; return; } r.classList.add('on'); tip.innerHTML = r.dataset.tip; tip.hidden = false; const w = tip.offsetWidth; tip.style.left = Math.min(innerWidth - w - 12, e.clientX + 14) + 'px'; tip.style.top = (e.clientY - tip.offsetHeight - 12) + 'px'; });
-  $('[data-an-sales]').addEventListener('mouseleave', () => { tip.hidden = true; $$('.an-chart rect.hit.on').forEach(x => x.classList.remove('on')); });
+  /* ---------------- shared with crm.js ---------------- */
+  window.AdminCore = {
+    $, $$, esc, money, toast, busy, download, parseCSV, SITE_BASE, IMG, S, cur, merged, stage, render, renderCats, thumbOf, leafName, catsOf, openEditor, updatePending, getFile, connected,
+    cats: () => CAT_LIST, catBy: path => CAT_BY.get(path),
+    gotoProducts(o = {}) { $('[data-tab="products"]').click(); $('[data-q]').value = o.q || ''; $('[data-f-cat]').value = o.cat || ''; $('[data-f-stock]').value = o.stock ?? ''; $('[data-f-flag]').value = o.flag || ''; S.page = 1; render(); scrollTo(0, 0); },
+  };
 
   /* ---------------- boot ---------------- */
   load();

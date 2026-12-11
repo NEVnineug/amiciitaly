@@ -12,6 +12,7 @@
 window.AMICI_CONFIG = {
   LEAD_ENDPOINT: '',
   LEAD_HEADERS: { 'Content-Type': 'application/json' },
+  EVENTS: false, // true — також надсилати в CRM покинуті кошики з телефоном і пошукові запити без результатів
   PHONE: '+380502293034',
   PHONE_LABEL: '+38 050 229 30 34',
   WHATSAPP: '380502293034',

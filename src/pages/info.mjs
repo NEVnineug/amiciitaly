@@ -143,6 +143,7 @@ export function checkoutBody() {
           <div class="field"><label for="co-name">Імʼя та прізвище <span class="req">*</span></label><input class="input" id="co-name" name="name" autocomplete="name" required placeholder="Як у паспорті — для отримання посилки"><span class="field-err">Вкажіть імʼя та прізвище</span></div>
           <div class="field"><label for="co-phone">Телефон <span class="req">*</span></label><input class="input" id="co-phone" name="phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="+38 (0__) ___-__-__" required data-phone><span class="field-err">Вкажіть номер у форматі +38 0XX XXX XX XX</span></div>
         </div>
+        <p class="small muted co-note">Номер потрібен для підтвердження замовлення. Якщо оформлення перерветься, менеджер може зателефонувати й допомогти завершити його.</p>
         <div class="field"><label for="co-email">Email <span class="muted" style="font-weight:500">(необовʼязково)</span></label><input class="input" id="co-email" name="email" type="email" autocomplete="email" placeholder="для підтвердження замовлення"></div>
       </section>
       <section class="co-step" aria-labelledby="s2"><div class="co-step-head"><span class="n">2</span><h2 id="s2">Доставка</h2></div>
