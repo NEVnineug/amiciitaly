@@ -77,7 +77,7 @@ npm run serve
 2. Сайт збирається й публікується автоматично після кожної зміни в основній гілці репозиторію (Settings → General → Default branch).
 3. Якщо сайт працюватиме на власному домені (amiciitaly.com.ua), у Settings → Secrets and variables → Actions → Variables створіть змінну `SITE_BASE` зі значенням `/`, а в Settings → Pages вкажіть домен. Без цієї змінної сайт збирається для адреси `https://<user>.github.io/<repo>/`.
 
-Workflow: `.github/workflows/deploy.yml`.
+Workflow: `.github/workflows/static.yml` (запускається після змін у гілці, вказаній у ньому, або вручну на вкладці Actions).
 
 ## Оновлення даних зі старого сайту
 

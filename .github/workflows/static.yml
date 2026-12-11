@@ -33,11 +33,19 @@ jobs:
         uses: actions/checkout@v4
       - name: Setup Pages
         uses: actions/configure-pages@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # Builds the site from data/ and src/ into docs/.
+      # BASE: "/" for a custom domain (set repository variable SITE_BASE), "/<repo>/" for <user>.github.io/<repo>/
+      - name: Build site
+        run: node src/build.mjs
+        env:
+          BASE: ${{ vars.SITE_BASE || format('/{0}/', github.event.repository.name) }}
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
         with:
-          # Upload entire repository
-          path: '.'
+          path: docs
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v5
