@@ -110,7 +110,7 @@
   }
 
   /* ---------------- products table ---------------- */
-  function filtered() {
+  function filtered(except) {
     const q = $('[data-q]').value.trim().toLowerCase(); const cat = $('[data-f-cat]').value; const st = $('[data-f-stock]').value; const fl = $('[data-f-flag]').value;
     return merged().filter(p => {
       if (q && !(`${p.name} ${p.brand} ${p.sku} ${p.id}`.toLowerCase().includes(q))) return false;
@@ -118,12 +118,149 @@
       if (st !== '' && (+!!p.stock) !== +st) return false;
       if (fl === 'sale' && !(p.old > p.price)) return false; if (fl === 'hit' && !p.hit) return false; if (fl === 'new' && !p.isNew) return false;
       if (fl === 'noimg' && (p.img || []).length) return false; if (fl === 'changed' && !S.pending.upsert.has(p.id)) return false;
-      return true;
+      return colPass(p, except);
     });
   }
+  // visible order: filters + column sort
+  function view() {
+    const list = filtered(); if (!S.sort) return list;
+    const o = (COLS[S.sort.col]?.sort || []).find(x => x.id === S.sort.id); if (!o) return list;
+    const empty = v => v == null || v === '' || Number.isNaN(v);
+    return list.map((p, i) => [p, o.key(p), i]).sort((a, b) => {
+      if (empty(a[1]) || empty(b[1])) return empty(a[1]) - empty(b[1]) || a[2] - b[2]; // empty values always last
+      const c = typeof a[1] === 'string' ? coll.compare(a[1], b[1]) : a[1] - b[1];
+      return c * o.dir || a[2] - b[2];
+    }).map(x => x[0]);
+  }
+
+  /* ---------------- column menus: sort + filter (Excel-style) ---------------- */
+  const coll = new Intl.Collator('uk', { sensitivity: 'base', numeric: true });
+  const FLAGS = [['Зі знижкою', p => p.old > p.price], ['Хіт', p => p.hit], ['Новинка', p => p.isNew], ['Без фото', p => !(p.img || []).length], ['Змінені', p => S.pending.upsert.has(p.id)]];
+  const disc = p => p.old > p.price ? (p.old - p.price) / p.old : null;
+  const COLS = {
+    name: { label: 'Товар', text: p => `${p.name} ${p.sku || ''} ${p.id}`, textLabel: 'Назва або артикул містить',
+      sort: [{ id: 'az', label: 'Від А до Я', key: p => p.name || '', dir: 1 }, { id: 'za', label: 'Від Я до А', key: p => p.name || '', dir: -1 }, { id: 'brand', label: 'За брендом (А → Я)', key: p => p.brand || '', dir: 1 }],
+      vals: p => [p.brand || 'Без бренду'], valsLabel: 'Бренд' },
+    cat: { label: 'Категорія', sort: [{ id: 'az', label: 'Від А до Я', key: p => leafName(p), dir: 1 }, { id: 'za', label: 'Від Я до А', key: p => leafName(p), dir: -1 }],
+      vals: p => [leafName(p)], valsLabel: 'Категорії' },
+    price: { label: 'Ціна', num: p => p.price,
+      sort: [{ id: 'desc', label: 'Від дорожчих до дешевших', key: p => p.price, dir: -1 }, { id: 'asc', label: 'Від дешевших до дорожчих', key: p => p.price, dir: 1 }] },
+    old: { label: 'Стара ціна', num: p => p.old,
+      sort: [{ id: 'disc', label: 'Найбільша знижка спершу', key: disc, dir: -1 }, { id: 'desc', label: 'Від дорожчих до дешевших', key: p => p.old, dir: -1 }, { id: 'asc', label: 'Від дешевших до дорожчих', key: p => p.old, dir: 1 }] },
+    stock: { label: 'Наявність', vals: p => [p.stock ? 'В наявності' : 'Немає в наявності'], valsLabel: 'Показати', noSearch: true,
+      sort: [{ id: 'in', label: 'Спершу в наявності', key: p => +!p.stock, dir: 1 }, { id: 'out', label: 'Спершу відсутні', key: p => +!!p.stock, dir: 1 }] },
+    flags: { label: 'Позначки', vals: p => { const a = FLAGS.filter(f => f[1](p)).map(f => f[0]); return a.length ? a : ['Без позначок']; }, valsLabel: 'Показати товари з позначкою', noSearch: true, fixed: [...FLAGS.map(f => f[0]), 'Без позначок'],
+      sort: [{ id: 'sale', label: 'Спершу зі знижкою', key: p => +!(p.old > p.price), dir: 1 }, { id: 'hit', label: 'Спершу хіти', key: p => +!p.hit, dir: 1 }, { id: 'new', label: 'Спершу новинки', key: p => +!p.isNew, dir: 1 }] },
+  };
+  S.cf = {}; S.sort = null;
+  function colPass(p, except) {
+    for (const k in S.cf) {
+      if (k === except) continue; const f = S.cf[k], c = COLS[k];
+      if (f.text && !c.text(p).toLowerCase().includes(f.text.toLowerCase())) return false;
+      if (f.vals && !c.vals(p).some(v => f.vals.has(v))) return false;
+      if (f.min != null || f.max != null) { const v = c.num(p); if (v == null || v === '' || (f.min != null && v < f.min) || (f.max != null && v > f.max)) return false; }
+    }
+    return true;
+  }
+  const fmtN = n => money(n) + ' ₴';
+  function cfSummary(k) {
+    const f = S.cf[k], c = COLS[k], parts = [];
+    if (f.text) parts.push(`«${f.text}»`);
+    if (f.vals) { const a = [...f.vals]; parts.push(a.slice(0, 2).join(', ') + (a.length > 2 ? ` +${a.length - 2}` : '')); }
+    if (f.min != null && f.max != null) parts.push(`${fmtN(f.min)} – ${fmtN(f.max)}`); else if (f.min != null) parts.push(`від ${fmtN(f.min)}`); else if (f.max != null) parts.push(`до ${fmtN(f.max)}`);
+    return `${c.label}: ${parts.join(' · ')}`;
+  }
+  function renderColState() {
+    $$('[data-col]').forEach(b => {
+      const k = b.dataset.col, sorted = S.sort?.col === k; b.classList.toggle('is-f', !!S.cf[k]); b.classList.toggle('is-s', sorted);
+      const o = sorted && COLS[k].sort.find(x => x.id === S.sort.id);
+      b.querySelector('.th-sort').textContent = o ? (o.dir < 0 ? '↓' : '↑') : '';
+      b.setAttribute('aria-label', `${COLS[k].label}: сортування і фільтр${S.cf[k] ? ' (фільтр увімкнено)' : ''}${o ? ', ' + o.label.toLowerCase() : ''}`);
+    });
+    const chips = Object.keys(S.cf).map(k => `<span class="fchip">${esc(cfSummary(k))}<button type="button" data-cf-clear="${k}" aria-label="Прибрати фільтр «${esc(COLS[k].label)}»">×</button></span>`);
+    if (S.sort) { const o = COLS[S.sort.col].sort.find(x => x.id === S.sort.id); chips.push(`<span class="fchip sort">⇅ ${esc(COLS[S.sort.col].label)}: ${esc(o.label.toLowerCase())}<button type="button" data-sort-clear aria-label="Скасувати сортування">×</button></span>`); }
+    const el = $('[data-fchips]'); el.hidden = !chips.length;
+    el.innerHTML = chips.join('') + (chips.length > 1 ? '<button type="button" class="link" data-cf-all>Скинути все</button>' : '');
+  }
+  let CM = null; // open menu: { k, btn, el }
+  function closeCM(focus) { if (!CM) return; CM.el.remove(); CM.btn.setAttribute('aria-expanded', 'false'); if (focus) CM.btn.focus(); CM = null; }
+  function placeCM() {
+    if (!CM) return; const r = CM.btn.getBoundingClientRect(), el = CM.el, w = el.offsetWidth, vw = innerWidth, vh = innerHeight;
+    const left = Math.max(8, Math.min(r.left, vw - w - 8)); let top = r.bottom + 6;
+    el.style.maxHeight = ''; const h = el.offsetHeight;
+    if (top + h > vh - 8 && r.top - 6 - h > 8) top = r.top - 6 - h; else if (top + h > vh - 8) el.style.maxHeight = Math.max(200, vh - top - 8) + 'px';
+    el.style.left = left + 'px'; el.style.top = top + 'px';
+  }
+  function openCM(btn) {
+    const k = btn.dataset.col; if (CM?.k === k) return closeCM(true); closeCM();
+    const c = COLS[k], f = S.cf[k] || {}; let h = '';
+    if (c.sort?.length) h += `<div class="cm-sec"><div class="cm-t">Сортування</div>${c.sort.map(o => `<button type="button" class="cm-sort${S.sort?.col === k && S.sort.id === o.id ? ' is-on' : ''}" data-cm-sort="${o.id}"><span aria-hidden="true">${o.dir < 0 ? '↓' : '↑'}</span>${esc(o.label)}</button>`).join('')}</div>`;
+    if (c.text) h += `<div class="cm-sec"><label class="cm-t" for="cm-text">${esc(c.textLabel)}</label><input class="inp" id="cm-text" type="search" data-cm-text value="${esc(f.text || '')}" placeholder="Наприклад: кава"></div>`;
+    if (c.num) {
+      const nums = filtered(k).map(c.num).filter(v => v != null && v !== ''); const lo = nums.length ? Math.min(...nums) : null, hi = nums.length ? Math.max(...nums) : null;
+      h += `<div class="cm-sec"><div class="cm-t">Діапазон, ₴</div><div class="cm-range"><input class="inp" type="number" min="0" step="any" inputmode="decimal" data-cm-min value="${f.min ?? ''}" placeholder="${lo != null ? 'від ' + money(lo) : 'від'}" aria-label="Від"><span>–</span><input class="inp" type="number" min="0" step="any" inputmode="decimal" data-cm-max value="${f.max ?? ''}" placeholder="${hi != null ? 'до ' + money(hi) : 'до'}" aria-label="До"></div></div>`;
+    }
+    if (c.vals) {
+      const cnt = new Map(); filtered(k).forEach(p => c.vals(p).forEach(v => cnt.set(v, (cnt.get(v) || 0) + 1)));
+      let vals = c.fixed ? [...c.fixed] : [...cnt.keys()].sort(coll.compare); (f.vals ? [...f.vals] : []).forEach(v => { if (!vals.includes(v)) vals.push(v); });
+      const on = v => !f.vals || f.vals.has(v);
+      h += `<div class="cm-sec"><div class="cm-t">${esc(c.valsLabel)}</div>${!c.noSearch && vals.length > 8 ? '<input class="inp cm-find" type="search" data-cm-find placeholder="Пошук…" aria-label="Пошук у списку">' : ''}
+        <label class="cm-v all"><input type="checkbox" data-cm-all ${vals.every(on) ? 'checked' : ''}><span>Виділити все</span></label>
+        <div class="cm-list">${vals.map(v => `<label class="cm-v"><input type="checkbox" data-cm-v value="${esc(v)}" ${on(v) ? 'checked' : ''}><span>${esc(v)}</span><em>${cnt.get(v) || 0}</em></label>`).join('')}</div></div>`;
+    }
+    h += `<div class="cm-foot"><button type="button" class="btn sm ghost" data-cm-reset>Скинути</button><button type="button" class="btn sm primary" data-cm-apply>Застосувати</button></div>`;
+    const el = document.createElement('div'); el.className = 'cm'; el.setAttribute('role', 'dialog'); el.setAttribute('aria-label', `${c.label}: сортування і фільтр`); el.innerHTML = h;
+    document.body.appendChild(el); CM = { k, btn, el }; btn.setAttribute('aria-expanded', 'true'); placeCM(); syncAll();
+    (el.querySelector('[data-cm-text],[data-cm-min],[data-cm-find]') || el.querySelector('button')).focus({ preventScroll: true });
+  }
+  function syncAll() {
+    if (!CM) return; const all = CM.el.querySelector('[data-cm-all]'); if (!all) return; const bx = [...CM.el.querySelectorAll('[data-cm-v]')];
+    const vis = bx.filter(b => !b.closest('.cm-v').hidden), n = vis.filter(b => b.checked).length; // «select all» follows the visible (searched) items
+    all.checked = vis.length > 0 && n === vis.length; all.indeterminate = n > 0 && n < vis.length; all.disabled = !vis.length;
+    all.nextElementSibling.textContent = vis.length < bx.length ? `Виділити знайдені (${vis.length})` : 'Виділити все';
+    CM.el.querySelector('[data-cm-apply]').disabled = !bx.some(b => b.checked);
+  }
+  function applyCM() {
+    const { k, el } = CM, c = COLS[k], f = {};
+    const t = el.querySelector('[data-cm-text]')?.value.trim(); if (t) f.text = t;
+    const num = s => { const v = el.querySelector(s)?.value; return v === '' || v == null ? null : parseFloat(v); };
+    if (c.num) { let lo = num('[data-cm-min]'), hi = num('[data-cm-max]'); if (lo != null && hi != null && lo > hi) [lo, hi] = [hi, lo]; if (lo != null) f.min = lo; if (hi != null) f.max = hi; }
+    if (c.vals) { const bx = [...el.querySelectorAll('[data-cm-v]')]; if (bx.some(b => !b.checked)) f.vals = new Set(bx.filter(b => b.checked).map(b => b.value)); }
+    if (Object.keys(f).length) S.cf[k] = f; else delete S.cf[k];
+    closeCM(true); S.page = 1; render();
+  }
+  document.addEventListener('click', e => {
+    const b = e.target.closest('[data-col]'); if (b) return openCM(b);
+    if (CM && CM.el.contains(e.target)) {
+      const so = e.target.closest('[data-cm-sort]'); if (so) { const id = so.dataset.cmSort; S.sort = S.sort?.col === CM.k && S.sort.id === id ? null : { col: CM.k, id }; closeCM(true); S.page = 1; return render(); }
+      if (e.target.closest('[data-cm-apply]')) return applyCM();
+      if (e.target.closest('[data-cm-reset]')) { delete S.cf[CM.k]; if (S.sort?.col === CM.k) S.sort = null; closeCM(true); S.page = 1; return render(); }
+      return;
+    }
+    const cc = e.target.closest('[data-cf-clear]'); if (cc) { delete S.cf[cc.dataset.cfClear]; S.page = 1; return render(); }
+    if (e.target.closest('[data-sort-clear]')) { S.sort = null; return render(); }
+    if (e.target.closest('[data-cf-all]')) { S.cf = {}; S.sort = null; S.page = 1; return render(); }
+  });
+  document.addEventListener('pointerdown', e => { if (CM && !CM.el.contains(e.target) && !CM.btn.contains(e.target)) closeCM(); });
+  document.addEventListener('change', e => {
+    if (!CM || !CM.el.contains(e.target)) return;
+    if (e.target.matches('[data-cm-all]')) CM.el.querySelectorAll('[data-cm-v]').forEach(b => { if (!b.closest('.cm-v').hidden) b.checked = e.target.checked; });
+    syncAll();
+  });
+  document.addEventListener('input', e => {
+    if (!CM || !e.target.matches('[data-cm-find]')) return; const q = e.target.value.trim().toLowerCase();
+    CM.el.querySelectorAll('.cm-list .cm-v').forEach(l => { l.hidden = !!q && !l.querySelector('span').textContent.toLowerCase().includes(q); }); syncAll();
+  });
+  document.addEventListener('keydown', e => {
+    if (!CM) return;
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeCM(true); }
+    else if (e.key === 'Enter' && e.target.matches('input.inp:not([data-cm-find])')) { e.preventDefault(); applyCM(); }
+    else if (e.key === 'Tab') { const f = [...CM.el.querySelectorAll('button:not([disabled]),input')].filter(x => x.offsetParent); if (!f.length) return; if (e.shiftKey && document.activeElement === f[0]) { e.preventDefault(); f[f.length - 1].focus(); } else if (!e.shiftKey && document.activeElement === f[f.length - 1]) { e.preventDefault(); f[0].focus(); } }
+  }, true);
+  addEventListener('resize', placeCM); addEventListener('scroll', e => { if (CM && !CM.el.contains(e.target)) placeCM(); }, true);
   function thumbOf(p) { const f = (p.img || [])[0]; if (!f) return ''; const pend = S.pending.files.get(`src/static/img/p/${f}-s.webp`); return pend ? pend.url : IMG(f + '-s.webp'); }
   function render() {
-    const list = filtered(); const pages = Math.max(1, Math.ceil(list.length / S.perPage)); S.page = Math.min(S.page, pages);
+    const list = view(); const pages = Math.max(1, Math.ceil(list.length / S.perPage)); S.page = Math.min(S.page, pages);
     const slice = list.slice((S.page - 1) * S.perPage, S.page * S.perPage);
     $('[data-rows]').innerHTML = slice.map(p => `<tr data-id="${p.id}" class="${S.pending.upsert.has(p.id) ? 'is-changed' : ''} ${p.stock ? '' : 'is-oos'}">
       <td><input type="checkbox" data-chk="${p.id}" ${S.sel.has(p.id) ? 'checked' : ''} aria-label="Виділити"></td>
@@ -138,7 +275,7 @@
     const pg = []; for (let i = 1; i <= pages; i++) if (i === 1 || i === pages || Math.abs(i - S.page) <= 2) pg.push(i); else if (pg[pg.length - 1] !== '…') pg.push('…');
     $('[data-pager]').innerHTML = `<span class="muted">Знайдено: ${list.length}</span><div class="pages">${pg.map(i => i === '…' ? '<span style="padding:6px">…</span>' : `<button data-page="${i}" class="${i === S.page ? 'is-on' : ''}">${i}</button>`).join('')}</div>`;
     $('[data-chk-all]').checked = slice.length && slice.every(p => S.sel.has(p.id));
-    updateBulk();
+    renderColState(); updateBulk();
   }
   function updateBulk() { $('[data-bulk]').hidden = !S.sel.size; $('[data-bulk-n]').textContent = `Виділено: ${S.sel.size}`; }
   function fillFilters() {
@@ -305,7 +442,7 @@
     const rf = e.target.closest('[data-rm-feat]'); if (rf) rf.parentElement.remove();
     const pm = e.target.closest('[data-ph-main]'); if (pm) { const i = +pm.dataset.phMain; ED.img.unshift(ED.img.splice(i, 1)[0]); renderPhotos(); }
     const pr = e.target.closest('[data-ph-rm]'); if (pr) { ED.img.splice(+pr.dataset.phRm, 1); renderPhotos(); }
-    const gc = e.target.closest('[data-goto-cat]'); if (gc) { $('[data-tab="products"]').click(); $('[data-f-cat]').value = gc.dataset.gotoCat; S.page = 1; render(); }
+    const gc = e.target.closest('[data-goto-cat]'); if (gc) { $('[data-tab="products"]').click(); $('[data-f-cat]').value = gc.dataset.gotoCat; S.cf = {}; S.page = 1; render(); }
     const ba = e.target.closest('[data-bulk-act]'); if (ba) bulk(ba.dataset.bulkAct);
   });
   $('[data-delete]').addEventListener('click', () => deleteProduct(ED.id));
@@ -317,7 +454,7 @@
     if (k === 'stock') p.stock = e.target.checked; else if (k === 'price') { const v = parseFloat(e.target.value); if (!(v >= 0)) return render(); p.price = v; if (p.old && p.old <= v) p.old = null; } else if (k === 'old') { const v = parseFloat(e.target.value); p.old = v > p.price ? v : null; }
     stage(p); render();
   });
-  $('[data-chk-all]').addEventListener('change', e => { const list = filtered().slice((S.page - 1) * S.perPage, S.page * S.perPage); list.forEach(p => e.target.checked ? S.sel.add(p.id) : S.sel.delete(p.id)); render(); });
+  $('[data-chk-all]').addEventListener('change', e => { const list = view().slice((S.page - 1) * S.perPage, S.page * S.perPage); list.forEach(p => e.target.checked ? S.sel.add(p.id) : S.sel.delete(p.id)); render(); });
   function bulk(act) {
     if (act === 'clear') { S.sel.clear(); return render(); }
     if (act === 'delete') { if (!confirm(`Видалити ${S.sel.size} товарів?`)) return; S.sel.forEach(id => { if (S.byId.has(id)) S.pending.del.add(id); S.pending.upsert.delete(id); }); S.sel.clear(); updatePending(); return render(); }
@@ -352,7 +489,7 @@
   window.AdminCore = {
     $, $$, esc, money, toast, busy, download, parseCSV, SITE_BASE, IMG, S, cur, merged, stage, render, renderCats, thumbOf, leafName, catsOf, openEditor, updatePending, getFile, connected,
     cats: () => CAT_LIST, catBy: path => CAT_BY.get(path),
-    gotoProducts(o = {}) { $('[data-tab="products"]').click(); $('[data-q]').value = o.q || ''; $('[data-f-cat]').value = o.cat || ''; $('[data-f-stock]').value = o.stock ?? ''; $('[data-f-flag]').value = o.flag || ''; S.page = 1; render(); scrollTo(0, 0); },
+    gotoProducts(o = {}) { $('[data-tab="products"]').click(); $('[data-q]').value = o.q || ''; $('[data-f-cat]').value = o.cat || ''; $('[data-f-stock]').value = o.stock ?? ''; $('[data-f-flag]').value = o.flag || ''; S.cf = {}; S.sort = null; S.page = 1; render(); scrollTo(0, 0); },
   };
 
   /* ---------------- boot ---------------- */
