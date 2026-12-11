@@ -195,9 +195,15 @@ ul[role=list], ol[role=list] { list-style: none; padding: 0; }
 .mega-group > a { display: flex; align-items: center; gap: 12px; padding: 8px 0; font-weight: 700; font-size: 15px; }
 .mega-group > a:hover { color: var(--forest); }
 .mega-group > a img { width: 36px; height: 36px; object-fit: contain; }
-.mega-group ul { list-style: none; padding: 0 0 8px 48px; margin: 0; }
-.mega-group li a { display: block; padding: 3px 0; font-size: 14px; color: var(--muted); }
-.mega-group li a:hover { color: var(--forest); }
+.mega-group { position: relative; }
+.mega-group.has-sub > a .ic { width: 16px; height: 16px; flex: none; color: var(--muted-2); transition: transform .25s var(--ease), color .2s; }
+.mega-group.has-sub:is(:hover, :focus-within) > a { color: var(--forest); }
+.mega-group.has-sub:is(:hover, :focus-within) > a .ic { transform: rotate(180deg); color: var(--forest); }
+.mega-sub { list-style: none; margin: 0; position: absolute; z-index: 5; top: 100%; left: 36px; min-width: 230px; padding: 8px; background: #fff; border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 24px 44px -22px rgba(35, 33, 31, .4); opacity: 0; visibility: hidden; transform: translateY(-6px); transition: opacity .18s, transform .22s var(--ease), visibility 0s .22s; }
+.mega-sub::before { content: ''; position: absolute; left: -36px; right: 0; bottom: 100%; height: 10px; }
+.mega-group.has-sub:is(:hover, :focus-within) > .mega-sub { opacity: 1; visibility: visible; transform: none; transition-delay: .06s, .06s, 0s; }
+.mega-sub li a { display: block; padding: 8px 12px; border-radius: 8px; font-size: 14px; color: var(--ink-2); }
+.mega-sub li a:hover, .mega-sub li a:focus-visible { background: var(--cream); color: var(--forest); }
 .mega-aside { border-radius: var(--r-lg); background: var(--cream); padding: 24px; display: flex; flex-direction: column; gap: 12px; position: relative; overflow: hidden; }
 .mega-aside .h3 { font-size: 28px; }
 .mega-aside .mega-all { margin-top: auto; }

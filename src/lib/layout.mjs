@@ -47,7 +47,7 @@ const promo = () => `<ul class="promo-rotator" role="list" aria-label="Умов�
 
 function megaFor(dept) {
   if (!dept.children?.length) return '';
-  const groups = dept.children.map(c => `<div class="mega-group"><a href="${url(c.path)}">${c.thumb ? `<img src="${c.thumb}" alt="" width="36" height="36" loading="lazy">` : ''}<span>${esc(c.name)}</span></a>${c.children?.length ? `<ul>${c.children.map(s => `<li><a href="${url(s.path)}">${esc(s.name)}</a></li>`).join('')}</ul>` : ''}</div>`).join('');
+  const groups = dept.children.map(c => `<div class="mega-group${c.children?.length ? ' has-sub' : ''}"><a href="${url(c.path)}">${c.thumb ? `<img src="${c.thumb}" alt="" width="36" height="36" loading="lazy">` : ''}<span>${esc(c.name)}</span>${c.children?.length ? icon('chevron-down') : ''}</a>${c.children?.length ? `<ul class="mega-sub">${c.children.map(s => `<li><a href="${url(s.path)}">${esc(s.name)}</a></li>`).join('')}</ul>` : ''}</div>`).join('');
   return `<div class="mega"><div class="wrap mega-inner"><div class="mega-cols">${groups}</div>
   <aside class="mega-aside"><span class="eyebrow">${esc(dept.name)}</span><p class="h3">${esc(dept.copy || '')}</p><p class="small muted">${dept.count} ${dept.countWord}</p><a class="btn btn-forest btn-sm mega-all" href="${url(dept.path)}">Усі товари розділу ${icon('arrow-right', 'ic-move')}</a></aside></div></div>`;
 }
