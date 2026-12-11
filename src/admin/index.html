@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Адмінпанель — Amici Italy</title>
+<link rel="icon" href="../assets/img/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/fonts.css">
+<link rel="stylesheet" href="admin.css">
+</head>
+<body>
+<div id="app">
+  <!-- LOGIN -->
+  <section class="login" data-view="login" hidden>
+    <div class="login-card">
+      <img src="../assets/img/logo.svg" alt="Amici Italy" class="login-logo">
+      <h1>Адмінпанель</h1>
+      <p class="muted">Керування товарами сайту. Зміни зберігаються в репозиторій GitHub, після чого сайт автоматично оновлюється (1–3 хв).</p>
+      <form class="stack" data-login>
+        <label class="fld"><span>GitHub-токен доступу</span><input type="password" name="token" required autocomplete="current-password" placeholder="github_pat_…"></label>
+        <details class="hint"><summary>Як отримати токен?</summary>
+          <ol>
+            <li>Відкрийте <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">GitHub → Settings → Fine-grained tokens</a>.</li>
+            <li>Repository access: <b>Only select repositories</b> → оберіть репозиторій сайту.</li>
+            <li>Permissions → Repository → <b>Contents: Read and write</b>.</li>
+            <li>Створіть токен і вставте його сюди. Він зберігається лише в цьому браузері.</li>
+          </ol>
+        </details>
+        <div class="grid3">
+          <label class="fld"><span>Власник</span><input name="owner" required></label>
+          <label class="fld"><span>Репозиторій</span><input name="repo" required></label>
+          <label class="fld"><span>Гілка</span><input name="branch" required></label>
+        </div>
+        <button class="btn primary" type="submit">Увійти</button>
+        <p class="err" data-login-err hidden></p>
+      </form>
+    </div>
+  </section>
+
+  <!-- APP -->
+  <div class="shell" data-view="app" hidden>
+    <aside class="side">
+      <a class="side-logo" href="../" target="_blank" rel="noopener" title="Відкрити сайт"><img src="../assets/img/logo.svg" alt="Amici Italy"></a>
+      <nav class="side-nav">
+        <button class="is-active" data-tab="products"><svg viewBox="0 0 24 24"><path d="M3.5 7.5 12 3l8.5 4.5v9L12 21l-8.5-4.5zM3.5 7.5 12 12l8.5-4.5M12 12v9"/></svg>Товари <span class="pill" data-count-products></span></button>
+        <button data-tab="categories"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="6.5" height="6.5" rx="1.2"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.2"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.2"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.2"/></svg>Категорії</button>
+        <button data-tab="import"><svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>Імпорт / експорт</button>
+        <button data-tab="leads"><svg viewBox="0 0 24 24"><path d="M5 4h3.2l1.6 4-2.2 1.4a11 11 0 0 0 5 5l1.4-2.2 4 1.6V17a2 2 0 0 1-2 2A15 15 0 0 1 3 6a2 2 0 0 1 2-2z"/></svg>Заявки</button>
+      </nav>
+      <div class="side-foot">
+        <div class="repo-info" data-repo-info></div>
+        <button class="btn ghost sm" data-logout>Вийти</button>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div class="topbar-title"><h1 data-title>Товари</h1><span class="muted small" data-sync></span></div>
+        <div class="topbar-actions">
+          <span class="pending" data-pending hidden></span>
+          <button class="btn ghost" data-discard hidden>Скасувати зміни</button>
+          <button class="btn primary" data-publish disabled>Опублікувати</button>
+        </div>
+      </header>
+
+      <!-- PRODUCTS -->
+      <section data-panel="products">
+        <div class="toolbar">
+          <input class="inp search" type="search" placeholder="Пошук: назва, бренд, артикул…" data-q>
+          <select class="inp" data-f-cat><option value="">Усі категорії</option></select>
+          <select class="inp" data-f-stock><option value="">Будь-яка наявність</option><option value="1">В наявності</option><option value="0">Немає в наявності</option></select>
+          <select class="inp" data-f-flag><option value="">Усі позначки</option><option value="sale">Зі знижкою</option><option value="hit">Хіт</option><option value="new">Новинка</option><option value="noimg">Без фото</option><option value="changed">Змінені</option></select>
+          <button class="btn primary" data-new>+ Додати товар</button>
+        </div>
+        <div class="bulk" data-bulk hidden>
+          <b data-bulk-n></b>
+          <button class="btn sm" data-bulk-act="stock1">В наявності</button>
+          <button class="btn sm" data-bulk-act="stock0">Немає в наявності</button>
+          <button class="btn sm" data-bulk-act="hit">± Хіт</button>
+          <button class="btn sm" data-bulk-act="new">± Новинка</button>
+          <button class="btn sm danger" data-bulk-act="delete">Видалити</button>
+          <button class="btn sm ghost" data-bulk-act="clear">Зняти виділення</button>
+        </div>
+        <div class="table-wrap">
+          <table class="tbl">
+            <thead><tr><th class="c-chk"><input type="checkbox" data-chk-all aria-label="Виділити всі"></th><th class="c-img"></th><th>Товар</th><th>Категорія</th><th class="c-num">Ціна, ₴</th><th class="c-num">Стара ціна</th><th>Наявність</th><th>Позначки</th><th></th></tr></thead>
+            <tbody data-rows></tbody>
+          </table>
+        </div>
+        <div class="pager" data-pager></div>
+      </section>
+
+      <!-- CATEGORIES -->
+      <section data-panel="categories" hidden>
+        <p class="muted" style="margin-bottom:16px">Структура каталогу та кількість товарів. Товар додається до категорії у картці товару (поле «Категорії»).</p>
+        <div class="cat-tree" data-cat-tree></div>
+      </section>
+
+      <!-- IMPORT -->
+      <section data-panel="import" hidden>
+        <div class="cards2">
+          <div class="card"><h2>Експорт цін і наявності (CSV)</h2><p class="muted">Таблиця для Excel / Google Таблиць: ID, артикул, назва, ціна, стара ціна, наявність. Відредагуйте й завантажте назад.</p><button class="btn" data-export-csv>Завантажити CSV</button></div>
+          <div class="card"><h2>Імпорт цін і наявності (CSV)</h2><p class="muted">Оновлює ціну, стару ціну та наявність за ID або артикулом. Нові товари з CSV не створюються.</p><input type="file" accept=".csv,text/csv" data-import-csv><p class="small" data-import-res></p></div>
+          <div class="card"><h2>Резервна копія</h2><p class="muted">Повний файл товарів (JSON) з урахуванням неопублікованих змін.</p><button class="btn" data-export-json>Завантажити JSON</button></div>
+        </div>
+      </section>
+
+      <!-- LEADS -->
+      <section data-panel="leads" hidden>
+        <div class="card"><h2>Заявки та замовлення</h2>
+          <p class="muted">Сайт надсилає кожну заявку (замовлення, «купити в 1 клік», дзвінок, підбір подарунка, «повідомити про наявність», відгук) на адресу, вказану в налаштуванні <code>LEAD_ENDPOINT</code> у файлі <code>src/static/js/config.js</code> — наприклад, у Google Таблицю, CRM чи Telegram. Поки адресу не задано, клієнт після заповнення форми надсилає готовий текст заявки вам у WhatsApp / Viber / Telegram.</p>
+          <label class="fld" style="max-width:640px;margin-top:12px"><span>LEAD_ENDPOINT (URL обробника заявок)</span><input class="inp" data-endpoint placeholder="https://script.google.com/macros/s/…/exec"></label>
+          <button class="btn" style="margin-top:12px" data-save-endpoint>Зберегти в налаштування сайту</button>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- EDITOR -->
+  <div class="drawer" data-editor hidden>
+    <div class="drawer-bg" data-close-editor></div>
+    <form class="drawer-panel" data-form novalidate>
+      <header class="drawer-head"><h2 data-ed-title>Товар</h2><div><a class="btn ghost sm" data-ed-view target="_blank" rel="noopener">Переглянути на сайті ↗</a><button type="button" class="btn ghost sm" data-close-editor>Закрити</button></div></header>
+      <div class="drawer-body">
+        <div class="grid2">
+          <label class="fld span2"><span>Назва товару *</span><input class="inp" name="name" required></label>
+          <label class="fld"><span>Бренд</span><input class="inp" name="brand" list="brands"></label>
+          <label class="fld"><span>Артикул / штрихкод</span><input class="inp" name="sku"></label>
+          <label class="fld"><span>Ціна, ₴ *</span><input class="inp" name="price" type="number" min="0" step="0.01" required></label>
+          <label class="fld"><span>Стара ціна, ₴ <small>(для знижки)</small></span><input class="inp" name="old" type="number" min="0" step="0.01"></label>
+          <label class="fld"><span>Адреса сторінки (URL)</span><input class="inp" name="path" placeholder="/nazva-tovaru/"></label>
+          <label class="fld"><span>Позиція в сортуванні <small>(менше — вище)</small></span><input class="inp" name="rank" type="number"></label>
+        </div>
+        <div class="switches">
+          <label class="sw"><input type="checkbox" name="stock"><span></span>В наявності</label>
+          <label class="sw"><input type="checkbox" name="hit"><span></span>Хіт продажу</label>
+          <label class="sw"><input type="checkbox" name="isNew"><span></span>Новинка</label>
+        </div>
+
+        <h3>Фото</h3>
+        <div class="photos" data-photos></div>
+        <label class="drop" data-drop><input type="file" accept="image/*" multiple hidden data-file>Перетягніть фото сюди або <u>оберіть файли</u><small>JPG, PNG, WebP. Перше фото — головне. Автоматично стискається до WebP.</small></label>
+
+        <h3>Категорії</h3>
+        <div class="cat-pick" data-cat-pick></div>
+
+        <h3>Опис</h3>
+        <div class="rte">
+          <div class="rte-bar">
+            <button type="button" data-cmd="bold" title="Жирний"><b>B</b></button>
+            <button type="button" data-cmd="italic" title="Курсив"><i>I</i></button>
+            <button type="button" data-cmd="h3" title="Підзаголовок">H</button>
+            <button type="button" data-cmd="insertUnorderedList" title="Список">• Список</button>
+            <button type="button" data-cmd="insertOrderedList" title="Нумерований список">1. Список</button>
+            <button type="button" data-cmd="p" title="Абзац">¶</button>
+            <button type="button" data-cmd="removeFormat" title="Очистити форматування">⌫</button>
+            <button type="button" data-cmd="html" title="HTML">&lt;/&gt;</button>
+          </div>
+          <div class="rte-area" contenteditable="true" data-desc></div>
+          <textarea class="rte-src" data-desc-src hidden></textarea>
+        </div>
+
+        <h3>Характеристики</h3>
+        <div class="feats-presets" data-presets></div>
+        <div class="feats" data-feats></div>
+        <button type="button" class="btn ghost sm" data-add-feat>+ Додати характеристику</button>
+
+        <h3>SEO <small class="muted">(необовʼязково — інакше генерується автоматично)</small></h3>
+        <div class="grid2">
+          <label class="fld span2"><span>Meta title</span><input class="inp" name="seoTitle"></label>
+          <label class="fld span2"><span>Meta description</span><textarea class="inp" name="seoDesc" rows="2"></textarea></label>
+        </div>
+      </div>
+      <footer class="drawer-foot">
+        <button type="button" class="btn danger ghost" data-delete>Видалити товар</button>
+        <span style="flex:1"></span>
+        <button type="button" class="btn ghost" data-close-editor>Скасувати</button>
+        <button type="submit" class="btn primary">Зберегти</button>
+      </footer>
+    </form>
+  </div>
+  <datalist id="brands"></datalist>
+  <div class="toast" data-toast role="status" aria-live="polite"></div>
+  <div class="overlay" data-busy hidden><div class="spinner"></div><p data-busy-text>Публікуємо…</p></div>
+</div>
+<script src="admin.js"></script>
+</body>
+</html>

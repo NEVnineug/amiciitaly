@@ -1,0 +1,318 @@
+/* Amici Italy — адмінпанель (Git-based CMS). Дані: data/products.json у репозиторії GitHub.
+   Публікація = один коміт через GitHub API → GitHub Actions перезбирає та публікує сайт. */
+(() => {
+  'use strict';
+  const $ = (s, r = document) => r.querySelector(s);
+  const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const money = n => (n == null || n === '' ? '' : (+n).toLocaleString('uk-UA', { maximumFractionDigits: 2 }));
+  const SITE_BASE = new URL('..', location.href).href; // site root (admin lives in /admin/)
+  const IMG = name => `${SITE_BASE}assets/img/p/${name}`;
+  const DEFAULT_REPO = { owner: 'nevnineug', repo: 'amiciitaly', branch: 'main' };
+  const PRESETS = ['без глютену', 'без лактози', 'без ГМО', 'без цукру', 'без консервантів', 'без пальмової олії', 'без барвників', 'без кофеїну', 'без алергенів'];
+
+  const S = {
+    cfg: JSON.parse(localStorage.getItem('amici.admin') || 'null'),
+    products: [], byId: new Map(), cats: null, brands: {}, headSha: null,
+    pending: { upsert: new Map(), del: new Set(), files: new Map(), extra: new Map() },
+    page: 1, perPage: 50, sel: new Set(), editing: null,
+  };
+
+  /* ---------------- GitHub API ---------------- */
+  async function gh(path, opts = {}) {
+    const { owner, repo, token } = S.cfg;
+    const r = await fetch(`https://api.github.com/repos/${owner}/${repo}${path}`, { ...opts, headers: { Authorization: `Bearer ${token}`, Accept: opts.raw ? 'application/vnd.github.raw+json' : 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', ...(opts.body ? { 'Content-Type': 'application/json' } : {}) } });
+    if (!r.ok) { let m = r.status + ''; try { m += ' ' + (await r.json()).message; } catch {} throw new Error(m); }
+    return opts.raw ? r.text() : r.json();
+  }
+  const getFile = p => gh(`/contents/${p}?ref=${encodeURIComponent(S.cfg.branch)}`, { raw: true });
+  async function headSha() { const r = await gh(`/git/ref/heads/${encodeURIComponent(S.cfg.branch)}`); return r.object.sha; }
+  const b64 = str => btoa(unescape(encodeURIComponent(str)));
+
+  async function commit(files, message) {
+    // files: Map(path -> {content(base64)} | null for delete)
+    const head = await headSha(); const c = await gh(`/git/commits/${head}`);
+    const tree = [];
+    for (const [path, f] of files) {
+      if (f === null) { tree.push({ path, mode: '100644', type: 'blob', sha: null }); continue; }
+      const blob = await gh('/git/blobs', { method: 'POST', body: JSON.stringify({ content: f.content, encoding: 'base64' }) });
+      tree.push({ path, mode: '100644', type: 'blob', sha: blob.sha });
+    }
+    const t = await gh('/git/trees', { method: 'POST', body: JSON.stringify({ base_tree: c.tree.sha, tree }) });
+    const nc = await gh('/git/commits', { method: 'POST', body: JSON.stringify({ message, tree: t.sha, parents: [head] }) });
+    await gh(`/git/refs/heads/${encodeURIComponent(S.cfg.branch)}`, { method: 'PATCH', body: JSON.stringify({ sha: nc.sha }) });
+    return nc.sha;
+  }
+
+  /* ---------------- data loading ---------------- */
+  async function load() {
+    busy('Завантаження товарів…');
+    try {
+      const [p, c, b] = await Promise.all([getFile('data/products.json'), getFile('data/categories.json'), getFile('data/brands.json')]);
+      S.products = JSON.parse(p); S.cats = JSON.parse(c); S.brands = JSON.parse(b); S.headSha = await headSha();
+      S.byId = new Map(S.products.map(x => [x.id, x]));
+      buildCatIndex(); fillFilters(); render(); renderCats();
+      $('[data-sync]').textContent = `${S.products.length} товарів · ${S.cfg.branch}@${S.headSha.slice(0, 7)}`;
+      $('[data-repo-info]').textContent = `${S.cfg.owner}/${S.cfg.repo} · ${S.cfg.branch}`;
+      $('[data-count-products]').textContent = S.products.length;
+      show('app');
+    } catch (e) { show('login'); const er = $('[data-login-err]'); er.hidden = false; er.textContent = 'Не вдалося завантажити дані: ' + e.message + '. Перевірте токен і назву репозиторію.'; }
+    busy(false);
+  }
+
+  /* ---------------- categories ---------------- */
+  let CAT_LIST = [], CAT_BY = new Map();
+  function buildCatIndex() {
+    CAT_LIST = []; CAT_BY = new Map();
+    const walk = (list, d, parent) => list.forEach(c => { const n = { name: c.name, path: c.path, depth: d, parent }; CAT_LIST.push(n); CAT_BY.set(c.path, n); walk(c.children || [], d + 1, n); });
+    walk(S.cats.tree, 0, null);
+  }
+  const trailOf = path => { const t = []; for (let n = CAT_BY.get(path); n; n = n.parent) t.unshift({ name: n.name, path: n.path }); return t; };
+  const catsOf = p => new Set([...(p.listed || []), ...(p.crumbs || []).map(c => c.path)]);
+  const leafName = p => { const c = (p.crumbs || []).filter(x => CAT_BY.has(x.path)); return c.length ? c[c.length - 1].name : ((p.listed || []).map(x => CAT_BY.get(x)?.name).filter(Boolean)[0] || '—'); };
+
+  /* ---------------- pending changes ---------------- */
+  const cur = id => S.pending.upsert.get(id) || S.byId.get(id);
+  function stage(p) { S.pending.upsert.set(p.id, p); updatePending(); }
+  function updatePending() {
+    const n = S.pending.upsert.size + S.pending.del.size + S.pending.extra.size;
+    $('[data-pending]').hidden = !n; $('[data-pending]').textContent = `Неопубліковані зміни: ${n}`;
+    $('[data-publish]').disabled = !n; $('[data-discard]').hidden = !n;
+    window.onbeforeunload = n ? () => true : null;
+  }
+  function merged() {
+    const list = S.products.filter(p => !S.pending.del.has(p.id)).map(p => S.pending.upsert.get(p.id) || p);
+    for (const [id, p] of S.pending.upsert) if (!S.byId.has(id)) list.unshift(p);
+    return list;
+  }
+
+  /* ---------------- products table ---------------- */
+  function filtered() {
+    const q = $('[data-q]').value.trim().toLowerCase(); const cat = $('[data-f-cat]').value; const st = $('[data-f-stock]').value; const fl = $('[data-f-flag]').value;
+    return merged().filter(p => {
+      if (q && !(`${p.name} ${p.brand} ${p.sku} ${p.id}`.toLowerCase().includes(q))) return false;
+      if (cat && !catsOf(p).has(cat)) return false;
+      if (st !== '' && (+!!p.stock) !== +st) return false;
+      if (fl === 'sale' && !(p.old > p.price)) return false; if (fl === 'hit' && !p.hit) return false; if (fl === 'new' && !p.isNew) return false;
+      if (fl === 'noimg' && (p.img || []).length) return false; if (fl === 'changed' && !S.pending.upsert.has(p.id)) return false;
+      return true;
+    });
+  }
+  function thumbOf(p) { const f = (p.img || [])[0]; if (!f) return ''; const pend = S.pending.files.get(`src/static/img/p/${f}-s.webp`); return pend ? pend.url : IMG(f + '-s.webp'); }
+  function render() {
+    const list = filtered(); const pages = Math.max(1, Math.ceil(list.length / S.perPage)); S.page = Math.min(S.page, pages);
+    const slice = list.slice((S.page - 1) * S.perPage, S.page * S.perPage);
+    $('[data-rows]').innerHTML = slice.map(p => `<tr data-id="${p.id}" class="${S.pending.upsert.has(p.id) ? 'is-changed' : ''} ${p.stock ? '' : 'is-oos'}">
+      <td><input type="checkbox" data-chk="${p.id}" ${S.sel.has(p.id) ? 'checked' : ''} aria-label="Виділити"></td>
+      <td>${thumbOf(p) ? `<img src="${thumbOf(p)}" alt="" loading="lazy">` : '<div style="width:44px;height:44px;border-radius:6px;background:var(--cream)"></div>'}</td>
+      <td><div class="t-name" data-edit="${p.id}">${esc(p.name)}</div><div class="t-sub">${esc([p.brand, p.sku, 'ID ' + p.id].filter(Boolean).join(' · '))}</div></td>
+      <td class="small">${esc(leafName(p))}</td>
+      <td><input class="num" type="number" min="0" step="0.01" value="${p.price ?? ''}" data-inline="price" aria-label="Ціна"></td>
+      <td><input class="num" type="number" min="0" step="0.01" value="${p.old ?? ''}" data-inline="old" placeholder="—" aria-label="Стара ціна"></td>
+      <td><label class="sw"><input type="checkbox" data-inline="stock" ${p.stock ? 'checked' : ''}><span></span></label></td>
+      <td>${p.old > p.price ? '<span class="tag sale">%</span>' : ''}${p.hit ? '<span class="tag hit">Хіт</span>' : ''}${p.isNew ? '<span class="tag new">Новинка</span>' : ''}${(p.img || []).length ? '' : '<span class="tag">без фото</span>'}</td>
+      <td style="white-space:nowrap"><button class="icon-act" data-edit="${p.id}" title="Редагувати">✎</button><a class="icon-act" href="${SITE_BASE}${String(p.path).replace(/^\//, '')}" target="_blank" rel="noopener" title="На сайті">↗</a></td></tr>`).join('') || `<tr><td colspan="9" style="text-align:center;padding:40px" class="muted">Нічого не знайдено</td></tr>`;
+    const pg = []; for (let i = 1; i <= pages; i++) if (i === 1 || i === pages || Math.abs(i - S.page) <= 2) pg.push(i); else if (pg[pg.length - 1] !== '…') pg.push('…');
+    $('[data-pager]').innerHTML = `<span class="muted">Знайдено: ${list.length}</span><div class="pages">${pg.map(i => i === '…' ? '<span style="padding:6px">…</span>' : `<button data-page="${i}" class="${i === S.page ? 'is-on' : ''}">${i}</button>`).join('')}</div>`;
+    $('[data-chk-all]').checked = slice.length && slice.every(p => S.sel.has(p.id));
+    updateBulk();
+  }
+  function updateBulk() { $('[data-bulk]').hidden = !S.sel.size; $('[data-bulk-n]').textContent = `Виділено: ${S.sel.size}`; }
+  function fillFilters() {
+    $('[data-f-cat]').innerHTML = '<option value="">Усі категорії</option>' + CAT_LIST.map(c => `<option value="${c.path}">${'— '.repeat(c.depth)}${esc(c.name)}</option>`).join('');
+    const brands = [...new Set(S.products.map(p => p.brand).filter(Boolean))].sort(); $('#brands').innerHTML = brands.map(b => `<option value="${esc(b)}">`).join('');
+  }
+  function renderCats() {
+    const list = merged(); const cnt = new Map(); list.forEach(p => catsOf(p).forEach(c => cnt.set(c, (cnt.get(c) || 0) + 1)));
+    const inS = new Map(); list.filter(p => p.stock).forEach(p => catsOf(p).forEach(c => inS.set(c, (inS.get(c) || 0) + 1)));
+    $('[data-cat-tree]').innerHTML = CAT_LIST.map(c => `<div class="row d${c.depth}"><a href="${SITE_BASE}${c.path.replace(/^\//, '')}" target="_blank" rel="noopener">${esc(c.name)}</a><span class="muted">${inS.get(c.path) || 0} у наявності / ${cnt.get(c.path) || 0} всього · <button class="btn sm ghost" data-goto-cat="${c.path}">Товари</button></span></div>`).join('');
+  }
+
+  /* ---------------- editor ---------------- */
+  const translit = s => { const m = { а: 'a', б: 'b', в: 'v', г: 'h', ґ: 'g', д: 'd', е: 'e', є: 'ie', ж: 'zh', з: 'z', и: 'y', і: 'i', ї: 'i', й: 'i', к: 'k', л: 'l', м: 'm', н: 'n', о: 'o', п: 'p', р: 'r', с: 's', т: 't', у: 'u', ф: 'f', х: 'kh', ц: 'ts', ч: 'ch', ш: 'sh', щ: 'shch', ь: '', ю: 'iu', я: 'ia', ы: 'y', э: 'e', ё: 'e', ъ: '' }; return s.toLowerCase().replace(/[а-яіїєґыэёъ]/g, c => m[c] ?? c).replace(/['’ʼ`]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 90); };
+  let ED = null; // working copy
+  function openEditor(id) {
+    const isNew = id == null;
+    const base = isNew ? { id: Math.max(0, ...merged().map(p => p.id)) + 1, path: '', name: '', price: null, old: null, stock: true, sku: '', crumbs: [], listed: [], images: [], img: [], desc: '', feats: {}, brand: '', hit: false, isNew: true, rank: 0, _new: true } : structuredClone(cur(id));
+    ED = base; const f = $('[data-form]');
+    $('[data-ed-title]').textContent = isNew ? 'Новий товар' : 'Редагування товару';
+    $('[data-ed-view]').hidden = isNew; $('[data-ed-view]').href = SITE_BASE + String(base.path).replace(/^\//, '');
+    $('[data-delete]').hidden = isNew;
+    for (const k of ['name', 'brand', 'sku', 'price', 'old', 'path', 'rank', 'seoTitle', 'seoDesc']) f.elements[k].value = base[k] ?? '';
+    for (const k of ['stock', 'hit', 'isNew']) f.elements[k].checked = !!base[k];
+    $('[data-desc]').innerHTML = base.desc || ''; $('[data-desc-src]').hidden = true; $('[data-desc]').hidden = false;
+    const cs = catsOf(base);
+    $('[data-cat-pick]').innerHTML = CAT_LIST.map(c => `<label class="d${c.depth}"><input type="checkbox" value="${c.path}" ${cs.has(c.path) ? 'checked' : ''}>${esc(c.name)}</label>`).join('');
+    const feats = { ...(base.feats || {}) }; const ospl = (feats['Особливості'] || '').split(',').map(s => s.trim()).filter(Boolean); delete feats['Особливості'];
+    $('[data-presets]').innerHTML = `<span class="small muted" style="align-self:center">Особливості (фільтри на сайті):</span>` + [...new Set([...PRESETS, ...ospl])].map(x => `<label class="chip"><input type="checkbox" value="${esc(x)}" ${ospl.includes(x) ? 'checked' : ''}>${esc(x)}</label>`).join('');
+    $('[data-feats]').innerHTML = ''; Object.entries(feats).forEach(([k, v]) => addFeat(k, v)); if (!Object.keys(feats).length) addFeat('Країна виробництва', '');
+    renderPhotos(); $('[data-editor]').hidden = false; document.body.style.overflow = 'hidden'; setTimeout(() => f.elements.name.focus(), 50);
+  }
+  function closeEditor() { $('[data-editor]').hidden = true; document.body.style.overflow = ''; ED = null; }
+  function addFeat(k = '', v = '') { $('[data-feats]').insertAdjacentHTML('beforeend', `<div class="feat-row"><input class="inp" placeholder="Назва, напр. Вага, г" value="${esc(k)}"><input class="inp" placeholder="Значення" value="${esc(v)}"><button type="button" class="icon-act" data-rm-feat title="Видалити">✕</button></div>`); }
+  function photoUrl(name) { const p = S.pending.files.get(`src/static/img/p/${name}-l.webp`); return p ? p.url : IMG(name + '-l.webp'); }
+  function renderPhotos() {
+    $('[data-photos]').innerHTML = (ED.img || []).map((n, i) => `<div class="photo${S.pending.files.has(`src/static/img/p/${n}-l.webp`) ? ' new' : ''}" draggable="true" data-ph="${i}"><img src="${photoUrl(n)}" alt=""><div class="ph-act">${i ? `<button type="button" data-ph-main="${i}" title="Зробити головним">★</button>` : ''}<button type="button" data-ph-rm="${i}" title="Видалити фото">✕</button></div></div>`).join('');
+  }
+  async function resize(file, size, q = .82) {
+    const bmp = await createImageBitmap(file); const c = document.createElement('canvas'); c.width = c.height = size; const x = c.getContext('2d');
+    x.fillStyle = '#fff'; x.fillRect(0, 0, size, size); const s = Math.min(size / bmp.width, size / bmp.height); const w = bmp.width * s, h = bmp.height * s; x.imageSmoothingQuality = 'high'; x.drawImage(bmp, (size - w) / 2, (size - h) / 2, w, h);
+    const blob = await new Promise(r => c.toBlob(r, 'image/webp', q)); const buf = new Uint8Array(await blob.arrayBuffer()); let bin = ''; for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
+    return { content: btoa(bin), url: URL.createObjectURL(blob) };
+  }
+  async function addPhotos(files) {
+    busy('Обробка фото…');
+    for (const f of files) { if (!f.type.startsWith('image/')) continue; const name = `${ED.id}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
+      try { S.pending.files.set(`src/static/img/p/${name}-l.webp`, await resize(f, 720)); S.pending.files.set(`src/static/img/p/${name}-s.webp`, await resize(f, 360, .8)); ED.img = [...(ED.img || []), name]; } catch (e) { toast('Не вдалося обробити ' + f.name, true); } }
+    busy(false); renderPhotos();
+  }
+  function sanitize(html) {
+    const d = document.createElement('div'); d.innerHTML = html; const ok = new Set(['P', 'BR', 'UL', 'OL', 'LI', 'STRONG', 'B', 'EM', 'I', 'H2', 'H3', 'H4', 'A', 'TABLE', 'TBODY', 'THEAD', 'TR', 'TD', 'TH']);
+    const clean = n => [...n.childNodes].forEach(c => { if (c.nodeType === 1) { if (!ok.has(c.tagName)) { clean(c); c.replaceWith(...c.childNodes); return; } [...c.attributes].forEach(a => { if (!(c.tagName === 'A' && a.name === 'href') || /^\s*javascript:/i.test(a.value)) c.removeAttribute(a.name); }); clean(c); } else if (c.nodeType === 8) c.remove(); });
+    clean(d); return d.innerHTML.replace(/<p>(\s|<br>)*<\/p>/g, '').trim();
+  }
+  function saveEditor(e) {
+    e.preventDefault(); const f = $('[data-form]');
+    const name = f.elements.name.value.trim(); const price = parseFloat(f.elements.price.value);
+    if (!name) { f.elements.name.focus(); return toast('Вкажіть назву товару', true); }
+    if (!(price >= 0)) { f.elements.price.focus(); return toast('Вкажіть ціну', true); }
+    const p = ED; p.name = name; p.price = price; const old = parseFloat(f.elements.old.value); p.old = old > price ? old : null;
+    p.brand = f.elements.brand.value.trim(); p.sku = f.elements.sku.value.trim(); p.rank = f.elements.rank.value === '' ? (p.rank ?? 0) : +f.elements.rank.value;
+    p.stock = f.elements.stock.checked; p.hit = f.elements.hit.checked; p.isNew = f.elements.isNew.checked;
+    p.seoTitle = f.elements.seoTitle.value.trim() || undefined; p.seoDesc = f.elements.seoDesc.value.trim() || undefined;
+    p.desc = sanitize($('[data-desc-src]').hidden ? $('[data-desc]').innerHTML : $('[data-desc-src]').value);
+    const feats = {}; $$('[data-feats] .feat-row').forEach(r => { const [k, v] = $$('input', r).map(i => i.value.trim()); if (k && v) feats[k] = v; });
+    const os = $$('[data-presets] input:checked').map(i => i.value); if (os.length) feats['Особливості'] = os.join(', ');
+    if (p.brand) feats['Бренд'] = p.brand; else delete feats['Бренд'];
+    p.feats = feats;
+    const chosen = $$('[data-cat-pick] input:checked').map(i => i.value);
+    if (!chosen.length) return toast('Оберіть хоча б одну категорію', true);
+    p.listed = chosen; const deepest = chosen.filter(c => !['/aktsii/', '/podarunkovi-sertyfikaty/'].includes(c)).sort((a, b) => CAT_BY.get(b).depth - CAT_BY.get(a).depth)[0] || chosen[0]; p.crumbs = trailOf(deepest);
+    let path = f.elements.path.value.trim(); if (!path) path = '/' + translit(name) + '/'; if (!path.startsWith('/')) path = '/' + path; if (!path.endsWith('/')) path += '/';
+    const clash = merged().find(x => x.path === path && x.id !== p.id) || CAT_BY.has(path) || Object.values(S.brands).includes(path);
+    if (clash) { if (p._new) path = path.replace(/\/$/, '') + '-' + p.id + '/'; else return toast('Така адреса сторінки вже зайнята', true); }
+    p.path = path;
+    if (p.brand && !S.brands[p.brand]) { let bp = '/' + translit(p.brand) + '/'; if (CAT_BY.has(bp) || merged().some(x => x.path === bp)) bp = '/brand-' + translit(p.brand) + '/'; S.brands[p.brand] = bp; S.pending.extra.set('brands', true); }
+    delete p._new; stage(p); closeEditor(); render(); renderCats(); toast('Збережено. Натисніть «Опублікувати», щоб оновити сайт.');
+  }
+  function deleteProduct(id) {
+    const p = cur(id); if (!confirm(`Видалити «${p.name}»? Сторінка товару зникне з сайту після публікації.`)) return;
+    if (S.byId.has(id)) S.pending.del.add(id); S.pending.upsert.delete(id); (p.img || []).forEach(n => { ['s', 'l'].forEach(s => { const k = `src/static/img/p/${n}-${s}.webp`; if (S.pending.files.has(k)) S.pending.files.delete(k); }); });
+    S.sel.delete(id); updatePending(); closeEditor(); render(); renderCats();
+  }
+
+  /* ---------------- publish ---------------- */
+  async function publish() {
+    const n = S.pending.upsert.size + S.pending.del.size + S.pending.extra.size; if (!n) return;
+    busy('Публікуємо зміни…');
+    try {
+      // rebase pending changes on the latest data (someone may have published meanwhile)
+      const latest = JSON.parse(await getFile('data/products.json')); const map = new Map(latest.map(p => [p.id, p]));
+      for (const id of S.pending.del) map.delete(id);
+      for (const [id, p] of S.pending.upsert) map.set(id, p);
+      const list = [...map.values()].sort((a, b) => (a.rank ?? 0) - (b.rank ?? 0));
+      const files = new Map();
+      // removed images of deleted/edited products are kept in the repo history only
+      const usedNow = new Set(list.flatMap(p => p.img || []));
+      for (const id of S.pending.del) (S.byId.get(id)?.img || []).forEach(nm => { if (!usedNow.has(nm)) { files.set(`src/static/img/p/${nm}-s.webp`, null); files.set(`src/static/img/p/${nm}-l.webp`, null); } });
+      for (const [id, p] of S.pending.upsert) { const before = S.byId.get(id); (before?.img || []).filter(nm => !(p.img || []).includes(nm) && !usedNow.has(nm)).forEach(nm => { files.set(`src/static/img/p/${nm}-s.webp`, null); files.set(`src/static/img/p/${nm}-l.webp`, null); }); }
+      for (const [path, f] of S.pending.files) if ([...usedNow].some(nm => path.includes(`/${nm}-`))) files.set(path, { content: f.content });
+      files.set('data/products.json', { content: b64(JSON.stringify(list)) });
+      if (S.pending.extra.has('brands')) files.set('data/brands.json', { content: b64(JSON.stringify(S.brands, null, 1)) });
+      if (S.pending.extra.has('endpoint')) { const cfgJs = await getFile('src/static/js/config.js'); files.set('src/static/js/config.js', { content: b64(cfgJs.replace(/LEAD_ENDPOINT:\s*'[^']*'/, `LEAD_ENDPOINT: '${S.pending.extra.get('endpoint').replace(/'/g, '')}'`)) }); }
+      const parts = []; if (S.pending.upsert.size) parts.push(`оновлено ${S.pending.upsert.size}`); if (S.pending.del.size) parts.push(`видалено ${S.pending.del.size}`);
+      const sha = await commit(files, `Адмінпанель: товари — ${parts.join(', ') || 'налаштування'}`);
+      S.pending = { upsert: new Map(), del: new Set(), files: new Map(), extra: new Map() }; updatePending();
+      await load();
+      toast(`Опубліковано (${sha.slice(0, 7)}). Сайт оновиться за 1–3 хвилини.`);
+    } catch (e) { toast('Помилка публікації: ' + e.message, true); }
+    busy(false);
+  }
+
+  /* ---------------- CSV ---------------- */
+  function exportCSV() {
+    const rows = [['id', 'sku', 'name', 'price', 'old_price', 'in_stock']].concat(merged().map(p => [p.id, p.sku || '', p.name, p.price ?? '', p.old ?? '', p.stock ? 1 : 0]));
+    download('amici-prices.csv', '﻿' + rows.map(r => r.map(v => /[",;\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : v).join(';')).join('\n'), 'text/csv');
+  }
+  function parseCSV(t) { const sep = (t.split('\n')[0].match(/;/g) || []).length >= (t.split('\n')[0].match(/,/g) || []).length ? ';' : ','; const rows = []; let row = [], cell = '', q = false; for (let i = 0; i < t.length; i++) { const ch = t[i]; if (q) { if (ch === '"' && t[i + 1] === '"') { cell += '"'; i++; } else if (ch === '"') q = false; else cell += ch; } else if (ch === '"') q = true; else if (ch === sep) { row.push(cell); cell = ''; } else if (ch === '\n' || ch === '\r') { if (ch === '\r' && t[i + 1] === '\n') i++; row.push(cell); rows.push(row); row = []; cell = ''; } else cell += ch; } if (cell || row.length) { row.push(cell); rows.push(row); } return rows; }
+  async function importCSV(file) {
+    const rows = parseCSV((await file.text()).replace(/^﻿/, '')); const h = rows.shift().map(x => x.trim().toLowerCase()); const ix = k => h.indexOf(k);
+    let upd = 0, miss = 0; const bySku = new Map(merged().filter(p => p.sku).map(p => [p.sku, p]));
+    for (const r of rows) { if (!r.join('').trim()) continue; const p0 = (ix('id') >= 0 && cur(+r[ix('id')])) || (ix('sku') >= 0 && bySku.get(r[ix('sku')]?.trim())); if (!p0) { miss++; continue; } const p = structuredClone(p0); let ch = false;
+      const num = v => parseFloat(String(v).replace(',', '.').replace(/\s/g, ''));
+      if (ix('price') >= 0 && r[ix('price')] !== '' && num(r[ix('price')]) !== p.price) { p.price = num(r[ix('price')]); ch = true; }
+      if (ix('old_price') >= 0) { const o = r[ix('old_price')] === '' ? null : num(r[ix('old_price')]); const nv = o > p.price ? o : null; if (nv !== (p.old || null)) { p.old = nv; ch = true; } }
+      if (ix('in_stock') >= 0 && r[ix('in_stock')] !== '') { const s = /^(1|так|yes|true|\+)$/i.test(r[ix('in_stock')].trim()); if (s !== !!p.stock) { p.stock = s; ch = true; } }
+      if (ch) { stage(p); upd++; } }
+    $('[data-import-res]').textContent = `Оновлено: ${upd}. Не знайдено: ${miss}. Перевірте зміни та натисніть «Опублікувати».`; render();
+  }
+  function download(name, text, type) { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000); }
+
+  /* ---------------- ui helpers ---------------- */
+  function show(v) { $$('[data-view]').forEach(x => x.hidden = x.dataset.view !== v); }
+  function busy(t) { $('[data-busy]').hidden = !t; if (t) $('[data-busy-text]').textContent = t; }
+  let tt; function toast(m, err) { const t = $('[data-toast]'); t.textContent = m; t.classList.toggle('err', !!err); t.classList.add('on'); clearTimeout(tt); tt = setTimeout(() => t.classList.remove('on'), 4200); }
+
+  /* ---------------- events ---------------- */
+  $('[data-login]').addEventListener('submit', e => { e.preventDefault(); const f = e.target; S.cfg = { token: f.token.value.trim(), owner: f.owner.value.trim(), repo: f.repo.value.trim(), branch: f.branch.value.trim() }; localStorage.setItem('amici.admin', JSON.stringify(S.cfg)); $('[data-login-err]').hidden = true; load(); });
+  $('[data-logout]').addEventListener('click', () => { if (S.pending.upsert.size && !confirm('Є неопубліковані зміни. Вийти?')) return; localStorage.removeItem('amici.admin'); location.reload(); });
+  $$('[data-tab]').forEach(b => b.addEventListener('click', () => { $$('[data-tab]').forEach(x => x.classList.toggle('is-active', x === b)); $$('[data-panel]').forEach(p => p.hidden = p.dataset.panel !== b.dataset.tab); $('[data-title]').textContent = b.textContent.replace(/\d+/g, '').trim(); if (b.dataset.tab === 'leads') loadEndpoint(); }));
+  ['[data-q]', '[data-f-cat]', '[data-f-stock]', '[data-f-flag]'].forEach(s => $(s).addEventListener('input', () => { S.page = 1; render(); }));
+  $('[data-new]').addEventListener('click', () => openEditor(null));
+  document.addEventListener('click', e => {
+    const ed = e.target.closest('[data-edit]'); if (ed) return openEditor(+ed.dataset.edit);
+    const pg = e.target.closest('[data-page]'); if (pg) { S.page = +pg.dataset.page; render(); scrollTo(0, 0); }
+    if (e.target.closest('[data-close-editor]')) closeEditor();
+    if (e.target.closest('[data-add-feat]')) addFeat();
+    const rf = e.target.closest('[data-rm-feat]'); if (rf) rf.parentElement.remove();
+    const pm = e.target.closest('[data-ph-main]'); if (pm) { const i = +pm.dataset.phMain; ED.img.unshift(ED.img.splice(i, 1)[0]); renderPhotos(); }
+    const pr = e.target.closest('[data-ph-rm]'); if (pr) { ED.img.splice(+pr.dataset.phRm, 1); renderPhotos(); }
+    const gc = e.target.closest('[data-goto-cat]'); if (gc) { $('[data-tab="products"]').click(); $('[data-f-cat]').value = gc.dataset.gotoCat; S.page = 1; render(); }
+    const ba = e.target.closest('[data-bulk-act]'); if (ba) bulk(ba.dataset.bulkAct);
+  });
+  $('[data-delete]').addEventListener('click', () => deleteProduct(ED.id));
+  $('[data-form]').addEventListener('submit', saveEditor);
+  $('[data-rows]').addEventListener('change', e => {
+    const tr = e.target.closest('tr[data-id]'); if (!tr) return; const id = +tr.dataset.id;
+    if (e.target.matches('[data-chk]')) { e.target.checked ? S.sel.add(id) : S.sel.delete(id); updateBulk(); return; }
+    const k = e.target.dataset.inline; if (!k) return; const p = structuredClone(cur(id));
+    if (k === 'stock') p.stock = e.target.checked; else if (k === 'price') { const v = parseFloat(e.target.value); if (!(v >= 0)) return render(); p.price = v; if (p.old && p.old <= v) p.old = null; } else if (k === 'old') { const v = parseFloat(e.target.value); p.old = v > p.price ? v : null; }
+    stage(p); render();
+  });
+  $('[data-chk-all]').addEventListener('change', e => { const list = filtered().slice((S.page - 1) * S.perPage, S.page * S.perPage); list.forEach(p => e.target.checked ? S.sel.add(p.id) : S.sel.delete(p.id)); render(); });
+  function bulk(act) {
+    if (act === 'clear') { S.sel.clear(); return render(); }
+    if (act === 'delete') { if (!confirm(`Видалити ${S.sel.size} товарів?`)) return; S.sel.forEach(id => { if (S.byId.has(id)) S.pending.del.add(id); S.pending.upsert.delete(id); }); S.sel.clear(); updatePending(); return render(); }
+    S.sel.forEach(id => { const p = structuredClone(cur(id)); if (act === 'stock1') p.stock = true; if (act === 'stock0') p.stock = false; if (act === 'hit') p.hit = !p.hit; if (act === 'new') p.isNew = !p.isNew; stage(p); });
+    render(); toast('Готово. Не забудьте опублікувати зміни.');
+  }
+  $('[data-publish]').addEventListener('click', publish);
+  $('[data-discard]').addEventListener('click', () => { if (!confirm('Скасувати всі неопубліковані зміни?')) return; S.pending = { upsert: new Map(), del: new Set(), files: new Map(), extra: new Map() }; updatePending(); render(); renderCats(); });
+  // photos
+  const drop = $('[data-drop]'); $('[data-file]').addEventListener('change', e => { addPhotos([...e.target.files]); e.target.value = ''; });
+  ['dragenter', 'dragover'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('is-over'); }));
+  ['dragleave', 'drop'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('is-over'); }));
+  drop.addEventListener('drop', e => addPhotos([...e.dataTransfer.files]));
+  let dragI = null; const ph = $('[data-photos]');
+  ph.addEventListener('dragstart', e => { const el = e.target.closest('[data-ph]'); if (el) { dragI = +el.dataset.ph; el.classList.add('dragging'); } });
+  ph.addEventListener('dragover', e => e.preventDefault());
+  ph.addEventListener('drop', e => { e.preventDefault(); const el = e.target.closest('[data-ph]'); if (el && dragI != null) { const to = +el.dataset.ph; ED.img.splice(to, 0, ED.img.splice(dragI, 1)[0]); renderPhotos(); } dragI = null; });
+  // rich text
+  $('.rte-bar').addEventListener('click', e => {
+    const b = e.target.closest('[data-cmd]'); if (!b) return; const c = b.dataset.cmd; const area = $('[data-desc]'), src = $('[data-desc-src]');
+    if (c === 'html') { if (src.hidden) { src.value = area.innerHTML; src.hidden = false; area.hidden = true; } else { area.innerHTML = sanitize(src.value); src.hidden = true; area.hidden = false; } return; }
+    area.focus(); if (c === 'h3' || c === 'p') document.execCommand('formatBlock', false, c); else document.execCommand(c, false, null);
+  });
+  // CSV / JSON
+  $('[data-export-csv]').addEventListener('click', exportCSV);
+  $('[data-import-csv]').addEventListener('change', e => e.target.files[0] && importCSV(e.target.files[0]));
+  $('[data-export-json]').addEventListener('click', () => download('products.json', JSON.stringify(merged(), null, 1), 'application/json'));
+  // leads endpoint
+  async function loadEndpoint() { try { const js = await getFile('src/static/js/config.js'); $('[data-endpoint]').value = (js.match(/LEAD_ENDPOINT:\s*'([^']*)'/) || [])[1] || ''; } catch {} }
+  $('[data-save-endpoint]').addEventListener('click', () => { const v = $('[data-endpoint]').value.trim(); if (v && !/^https:\/\//.test(v)) return toast('Адреса має починатися з https://', true); S.pending.extra.set('endpoint', v); updatePending(); toast('Збережено. Натисніть «Опублікувати».'); });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('[data-editor]').hidden) closeEditor(); if ((e.ctrlKey || e.metaKey) && e.key === 's' && !$('[data-editor]').hidden) { e.preventDefault(); $('[data-form]').requestSubmit(); } });
+
+  /* ---------------- boot ---------------- */
+  const lf = $('[data-login]'); const d = S.cfg || DEFAULT_REPO; lf.owner.value = d.owner; lf.repo.value = d.repo; lf.branch.value = d.branch;
+  if (S.cfg?.token) load(); else show('login');
+})();

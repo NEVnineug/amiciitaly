@@ -1,0 +1,10 @@
+export const BASE = (process.env.BASE || '/').replace(/\/?$/, '/');
+export const SITE = 'https://amiciitaly.com.ua';
+export const esc = (s = '') => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+export const url = (p = '/') => BASE + String(p).replace(/^\//, '');
+export const asset = p => url('assets/' + p);
+export const money = n => (n == null ? '' : Math.round(n).toLocaleString('uk-UA').replace(/ |,/g, ' ') + ' ₴');
+export const plural = (n, one, few, many) => { const m10 = n % 10, m100 = n % 100; return m10 === 1 && m100 !== 11 ? one : m10 >= 2 && m10 <= 4 && (m100 < 10 || m100 >= 20) ? few : many; };
+export const icon = (name, cls = '') => `<svg class="ic ${cls}" aria-hidden="true" focusable="false"><use href="${asset('icons.svg')}#${name}"/></svg>`;
+export const strip = (h = '') => h.replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&[a-z]+;/g, ' ').replace(/\s+/g, ' ').trim();
+export const clip = (s, n) => (s.length > n ? s.slice(0, n - 1).replace(/\s+\S*$/, '') + '…' : s);

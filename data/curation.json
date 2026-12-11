@@ -1,0 +1,23 @@
+{
+  "_comment": "Товари для головної сторінки (адреси сторінок). Показуються лише ті, що в наявності та мають фото; решта місць заповнюється автоматично.",
+  "hero": [
+    "/kava-pellini-gran-aroma-1000g/",
+    "/makarony-barilla-penne-rigate-73-500g/",
+    "/oliia-olyvkova-de-cecco-classico-1l/",
+    "/olyvky-bella-contadina-bella-di-cerignola-z-kistochkoiu-950-ml/"
+  ],
+  "gift": [
+    "/panettone-battistero-classico-500g/",
+    "/tsukerky-only-pralines-500g/",
+    "/advent-kalendar-kinder-mini-friends-164g/"
+  ],
+  "story": [
+    "/makarony-delverdetagliatelle-a-nido-alluovo-91-250g/",
+    "/oliia-olyvkova-monini-classico-olio-extra-vergine-1-l/",
+    "/kava-v-zernakh-lavazza-oro-1000g/"
+  ],
+  "tiles": {
+    "/makarony/": ["/makarony-barilla-conchiglie-rigate-93-500g/", "/makarony-voiello-141-500g/"],
+    "/kava/": ["/kava-lavazza-qualita-rossa-250g-zhb/", "/kava-pellini-1-vellutato-250g/"]
+  }
+}
