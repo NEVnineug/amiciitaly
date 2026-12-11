@@ -49,3 +49,6 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v5
+        with:
+          # ~2,200 pages and ~5,700 photos take longer than the default 10 minutes to process
+          timeout: 1800000

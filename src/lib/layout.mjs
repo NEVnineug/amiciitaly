@@ -2,8 +2,8 @@ import { esc, url, asset, icon, SITE, BASE, money } from './util.mjs';
 import { SITE_INFO as S } from './site.mjs';
 import fs from 'node:fs';
 
-const LOGO = fs.readFileSync(new URL('../static/img/logo-inline.svg', import.meta.url), 'utf8');
-export const logo = (cls = '') => `<a class="logo ${cls}" href="${url('/')}" aria-label="Amici Italy — на головну">${LOGO}</a>`;
+// external (cacheable) logo files: inlining the SVG on 2000+ pages tripled their weight
+export const logo = (cls = '', light = false) => `<a class="logo ${cls}" href="${url('/')}" aria-label="Amici Italy — на головну"><img class="logo-svg" src="${asset(light ? 'img/logo-light.svg' : 'img/logo.svg')}" alt="Amici Italy" width="864" height="586"></a>`;
 
 export function head({ title, description = '', canonical = '/', ogImage = '', jsonld = [], noindex = false, preload = [] }) {
   const t = esc(title); const d = esc(description);
@@ -212,7 +212,7 @@ export function footer(nav) {
   return `<footer class="footer">
   <div class="wrap">
     <div class="footer-top">
-      <div class="footer-about">${logo()}
+      <div class="footer-about">${logo('', true)}
         <p>Сімейний магазин італійських продуктів і засобів для дому. Доставляємо по всій Україні від наших постачальників з Італії.</p>
         <div class="socials">
           <a href="${S.socials.instagram}" target="_blank" rel="noopener" aria-label="Instagram">${icon('instagram')}</a>
