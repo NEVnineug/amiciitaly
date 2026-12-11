@@ -11,12 +11,13 @@
 </head>
 <body>
 <div id="app">
-  <!-- LOGIN -->
-  <section class="login" data-view="login" hidden>
+  <!-- GITHUB CONNECT (asked once, only when publishing) -->
+  <section class="login" data-connect hidden role="dialog" aria-modal="true" aria-labelledby="connect-t">
     <div class="login-card">
+      <button class="icon-act connect-close" type="button" data-connect-close aria-label="Закрити">✕</button>
       <img src="../assets/img/logo.svg" alt="Amici Italy" class="login-logo">
-      <h1>Адмінпанель</h1>
-      <p class="muted">Керування товарами сайту. Зміни зберігаються в репозиторій GitHub, після чого сайт автоматично оновлюється (1–3 хв).</p>
+      <h1 id="connect-t">Підключіть GitHub</h1>
+      <p class="muted">Потрібно один раз на цьому пристрої: зміни зберігаються в репозиторій сайту на GitHub, після чого сайт автоматично оновлюється (2–5 хв). Ключ зберігається лише в цьому браузері.</p>
       <form class="stack" data-login>
         <label class="fld"><span>GitHub-токен доступу</span><input type="password" name="token" required autocomplete="current-password" placeholder="github_pat_…"></label>
         <details class="hint"><summary>Як отримати токен?</summary>
@@ -32,14 +33,14 @@
           <label class="fld"><span>Репозиторій</span><input name="repo" required></label>
           <label class="fld"><span>Гілка</span><input name="branch" placeholder="основна" title="Порожньо — основна гілка репозиторію, з якої публікується сайт"></label>
         </div>
-        <button class="btn primary" type="submit">Увійти</button>
+        <button class="btn primary" type="submit" data-connect-submit>Підключити й опублікувати</button>
         <p class="err" data-login-err hidden></p>
       </form>
     </div>
   </section>
 
   <!-- APP -->
-  <div class="shell" data-view="app" hidden>
+  <div class="shell" data-view="app">
     <aside class="side">
       <a class="side-logo" href="../" target="_blank" rel="noopener" title="Відкрити сайт"><img src="../assets/img/logo.svg" alt="Amici Italy"></a>
       <nav class="side-nav">
@@ -50,7 +51,8 @@
       </nav>
       <div class="side-foot">
         <div class="repo-info" data-repo-info></div>
-        <button class="btn ghost sm" data-logout>Вийти</button>
+        <button class="btn ghost sm" data-connect-open>Підключити GitHub</button>
+        <button class="btn ghost sm" data-logout hidden>Відключити GitHub</button>
       </div>
     </aside>
 

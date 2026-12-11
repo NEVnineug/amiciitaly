@@ -1,5 +1,7 @@
 /* Amici Italy — адмінпанель (Git-based CMS). Дані: data/products.json у репозиторії GitHub.
-   Публікація = один коміт через GitHub API → GitHub Actions перезбирає та публікує сайт. */
+   Відкривається одразу: без підключення дані читаються з опублікованого сайту (admin/data/).
+   Публікація = один коміт через GitHub API → GitHub Actions перезбирає та публікує сайт;
+   ключ GitHub запитується лише при першій публікації й зберігається в цьому браузері. */
 (() => {
   'use strict';
   const $ = (s, r = document) => r.querySelector(s);
@@ -45,21 +47,41 @@
   }
 
   /* ---------------- data loading ---------------- */
+  const connected = () => !!S.cfg?.token;
+  async function resolveBranch() { if (!S.cfg.branch) S.cfg.branch = (await gh('')).default_branch; }
+  // published copy of the data that ships with the site (no key needed)
+  const siteJSON = async f => { const r = await fetch(`data/${f}?v=${Date.now()}`, { cache: 'no-store' }); if (!r.ok) throw new Error(r.status + ' ' + f); return r.text(); };
   async function load() {
     busy('Завантаження товарів…');
+    let src = 'site';
     try {
-      if (!S.cfg.branch) { S.cfg.branch = (await gh('')).default_branch; localStorage.setItem('amici.admin', JSON.stringify(S.cfg)); }
-      const [p, c, b] = await Promise.all([getFile('data/products.json'), getFile('data/categories.json'), getFile('data/brands.json')]);
-      S.products = JSON.parse(p); S.cats = JSON.parse(c); S.brands = JSON.parse(b); S.headSha = await headSha();
+      let p, c, b;
+      if (connected()) {
+        try { await resolveBranch(); localStorage.setItem('amici.admin', JSON.stringify(S.cfg)); [p, c, b] = await Promise.all([getFile('data/products.json'), getFile('data/categories.json'), getFile('data/brands.json')]); S.headSha = await headSha(); src = 'github'; }
+        catch (e) { toast('Не вдалося зв’язатися з GitHub (' + e.message + '). Показано дані сайту.', true); }
+      }
+      if (src === 'site') [p, c, b] = await Promise.all([siteJSON('products.json'), siteJSON('categories.json'), siteJSON('brands.json')]);
+      S.products = JSON.parse(p); S.cats = JSON.parse(c); S.brands = JSON.parse(b);
       S.byId = new Map(S.products.map(x => [x.id, x]));
       buildCatIndex(); fillFilters(); render(); renderCats();
-      $('[data-sync]').textContent = `${S.products.length} товарів · ${S.cfg.branch}@${S.headSha.slice(0, 7)}`;
-      $('[data-repo-info]').textContent = `${S.cfg.owner}/${S.cfg.repo} · ${S.cfg.branch}`;
+      $('[data-sync]').textContent = src === 'github' ? `${S.products.length} товарів · актуальна версія` : `${S.products.length} товарів`;
       $('[data-count-products]').textContent = S.products.length;
-      show('app');
-    } catch (e) { show('login'); const er = $('[data-login-err]'); er.hidden = false; er.textContent = 'Не вдалося завантажити дані: ' + e.message + '. Перевірте токен і назву репозиторію.'; }
-    busy(false);
+    } catch (e) { toast('Не вдалося завантажити товари: ' + e.message, true); }
+    updateConn(); busy(false);
   }
+  function updateConn() {
+    $('[data-repo-info]').textContent = connected() ? `GitHub підключено: ${S.cfg.owner}/${S.cfg.repo}` : 'GitHub не підключено — ключ знадобиться лише для публікації';
+    $('[data-connect-open]').hidden = connected(); $('[data-logout]').hidden = !connected();
+  }
+  // ask for the key only when it is needed; resolves when connected, rejects if closed
+  let connectWait = null;
+  function needConnect() {
+    if (connected()) return Promise.resolve();
+    const lf = $('[data-login]'); const d = S.cfg || DEFAULT_REPO; lf.owner.value = d.owner; lf.repo.value = d.repo; lf.branch.value = d.branch || '';
+    $('[data-login-err]').hidden = true; $('[data-connect]').hidden = false; setTimeout(() => lf.token.focus(), 30);
+    return new Promise((res, rej) => { connectWait = { res, rej }; });
+  }
+  function closeConnect(ok) { $('[data-connect]').hidden = true; const w = connectWait; connectWait = null; if (w) ok ? w.res() : w.rej(new Error('cancelled')); }
 
   /* ---------------- categories ---------------- */
   let CAT_LIST = [], CAT_BY = new Map();
@@ -205,6 +227,8 @@
   /* ---------------- publish ---------------- */
   async function publish() {
     const n = S.pending.upsert.size + S.pending.del.size + S.pending.extra.size; if (!n) return;
+    if (!connected()) $('[data-connect-submit]').textContent = 'Підключити й опублікувати';
+    try { await needConnect(); } catch { return; }
     busy('Публікуємо зміни…');
     try {
       // rebase pending changes on the latest data (someone may have published meanwhile)
@@ -225,7 +249,7 @@
       const sha = await commit(files, `Адмінпанель: товари — ${parts.join(', ') || 'налаштування'}`);
       S.pending = { upsert: new Map(), del: new Set(), files: new Map(), extra: new Map() }; updatePending();
       await load();
-      toast(`Опубліковано (${sha.slice(0, 7)}). Сайт оновиться за 1–3 хвилини.`);
+      toast(`Опубліковано (${sha.slice(0, 7)}). Сайт оновиться за 2–5 хвилин.`);
     } catch (e) { toast('Помилка публікації: ' + e.message, true); }
     busy(false);
   }
@@ -255,8 +279,17 @@
   let tt; function toast(m, err) { const t = $('[data-toast]'); t.textContent = m; t.classList.toggle('err', !!err); t.classList.add('on'); clearTimeout(tt); tt = setTimeout(() => t.classList.remove('on'), 4200); }
 
   /* ---------------- events ---------------- */
-  $('[data-login]').addEventListener('submit', e => { e.preventDefault(); const f = e.target; S.cfg = { token: f.token.value.trim(), owner: f.owner.value.trim(), repo: f.repo.value.trim(), branch: f.branch.value.trim() }; localStorage.setItem('amici.admin', JSON.stringify(S.cfg)); $('[data-login-err]').hidden = true; load(); });
-  $('[data-logout]').addEventListener('click', () => { if (S.pending.upsert.size && !confirm('Є неопубліковані зміни. Вийти?')) return; localStorage.removeItem('amici.admin'); location.reload(); });
+  $('[data-login]').addEventListener('submit', async e => {
+    e.preventDefault(); const f = e.target; const cfg = { token: f.token.value.trim(), owner: f.owner.value.trim(), repo: f.repo.value.trim(), branch: f.branch.value.trim() };
+    const prev = S.cfg; S.cfg = cfg; const btn = $('[data-connect-submit]'); btn.disabled = true;
+    try { await resolveBranch(); await headSha(); localStorage.setItem('amici.admin', JSON.stringify(S.cfg)); updateConn(); closeConnect(true); }
+    catch (err) { S.cfg = prev; const er = $('[data-login-err]'); er.hidden = false; er.textContent = 'Не вдалося підключитися: ' + err.message + '. Перевірте ключ і назву репозиторію.'; }
+    btn.disabled = false;
+  });
+  $('[data-connect-close]').addEventListener('click', () => closeConnect(false));
+  $('[data-connect]').addEventListener('click', e => { if (e.target === e.currentTarget) closeConnect(false); });
+  $('[data-connect-open]').addEventListener('click', () => { $('[data-connect-submit]').textContent = 'Підключити'; needConnect().then(() => { toast('GitHub підключено'); load(); }).catch(() => {}); });
+  $('[data-logout]').addEventListener('click', () => { if (!confirm('Відключити GitHub на цьому пристрої? Для наступної публікації знадобиться ключ.')) return; localStorage.removeItem('amici.admin'); S.cfg = null; updateConn(); toast('GitHub відключено'); });
   $$('[data-tab]').forEach(b => b.addEventListener('click', () => { $$('[data-tab]').forEach(x => x.classList.toggle('is-active', x === b)); $$('[data-panel]').forEach(p => p.hidden = p.dataset.panel !== b.dataset.tab); $('[data-title]').textContent = b.textContent.replace(/\d+/g, '').trim(); if (b.dataset.tab === 'leads') loadEndpoint(); }));
   ['[data-q]', '[data-f-cat]', '[data-f-stock]', '[data-f-flag]'].forEach(s => $(s).addEventListener('input', () => { S.page = 1; render(); }));
   $('[data-new]').addEventListener('click', () => openEditor(null));
@@ -309,11 +342,10 @@
   $('[data-import-csv]').addEventListener('change', e => e.target.files[0] && importCSV(e.target.files[0]));
   $('[data-export-json]').addEventListener('click', () => download('products.json', JSON.stringify(merged(), null, 1), 'application/json'));
   // leads endpoint
-  async function loadEndpoint() { try { const js = await getFile('src/static/js/config.js'); $('[data-endpoint]').value = (js.match(/LEAD_ENDPOINT:\s*'([^']*)'/) || [])[1] || ''; } catch {} }
+  async function loadEndpoint() { try { const js = connected() ? await getFile('src/static/js/config.js') : await (await fetch('../assets/js/config.js', { cache: 'no-store' })).text(); $('[data-endpoint]').value = (js.match(/LEAD_ENDPOINT:\s*'([^']*)'/) || [])[1] || ''; } catch {} }
   $('[data-save-endpoint]').addEventListener('click', () => { const v = $('[data-endpoint]').value.trim(); if (v && !/^https:\/\//.test(v)) return toast('Адреса має починатися з https://', true); S.pending.extra.set('endpoint', v); updatePending(); toast('Збережено. Натисніть «Опублікувати».'); });
-  document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('[data-editor]').hidden) closeEditor(); if ((e.ctrlKey || e.metaKey) && e.key === 's' && !$('[data-editor]').hidden) { e.preventDefault(); $('[data-form]').requestSubmit(); } });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('[data-connect]').hidden) return closeConnect(false); if (e.key === 'Escape' && !$('[data-editor]').hidden) closeEditor(); if ((e.ctrlKey || e.metaKey) && e.key === 's' && !$('[data-editor]').hidden) { e.preventDefault(); $('[data-form]').requestSubmit(); } });
 
   /* ---------------- boot ---------------- */
-  const lf = $('[data-login]'); const d = S.cfg || DEFAULT_REPO; lf.owner.value = d.owner; lf.repo.value = d.repo; lf.branch.value = d.branch;
-  if (S.cfg?.token) load(); else show('login');
+  load();
 })();

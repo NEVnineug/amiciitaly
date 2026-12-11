@@ -67,6 +67,9 @@ const write = (p, html) => { const f = path.join(OUT, p.replace(/^\//, ''), p.en
 const copyDir = (src, dst) => fs.cpSync(src, dst, { recursive: true });
 copyDir(path.join(ROOT, 'src/static'), path.join(OUT, 'assets'));
 copyDir(path.join(ROOT, 'src/admin'), path.join(OUT, 'admin'));
+// the admin panel opens without a key and reads the published copy of the data
+fs.mkdirSync(path.join(OUT, 'admin/data'), { recursive: true });
+for (const f of ['products.json', 'categories.json', 'brands.json']) fs.copyFileSync(path.join(ROOT, 'data', f), path.join(OUT, 'admin/data', f));
 fs.rmSync(path.join(OUT, 'assets/img/logo-inline.svg'), { force: true });
 const urls = [];
 const emit = (p, html, { sitemap = true, prio = 0.5 } = {}) => { write(p, html); if (sitemap) urls.push([p, prio]); };
